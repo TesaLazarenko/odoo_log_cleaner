@@ -4,9 +4,13 @@ pub(crate) mod check;
 pub(crate) mod clean;
 pub(crate) mod inspect;
 pub(crate) mod label;
+#[cfg(target_os = "linux")]
+pub(crate) mod mount;
 pub(crate) mod rules;
 pub(crate) mod scan;
 pub(crate) mod stream;
+#[cfg(target_os = "linux")]
+pub(crate) mod unmount;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

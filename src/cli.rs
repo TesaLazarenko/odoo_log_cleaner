@@ -8,6 +8,8 @@ use std::thread;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::commands::{check, clean, inspect, label, rules, scan, stream};
+#[cfg(target_os = "linux")]
+use crate::commands::{mount, unmount};
 use crate::error::{Error, Result};
 use crate::mask::Mode;
 use crate::record::Format;
@@ -35,6 +37,12 @@ enum Command {
     Clean(clean::Options),
     /// Маскувати лог під час читання: файл, архів, стандартний вхід або живий лог
     Stream(stream::Options),
+    /// Показати лог замаскованим файлом у папці, не створюючи копії
+    #[cfg(target_os = "linux")]
+    Mount(mount::Options),
+    /// Прибрати те, що зробив mount
+    #[cfg(target_os = "linux")]
+    Unmount(unmount::Options),
     /// Перевірити, що у файлі не лишилося чутливих даних
     Check(check::Options),
     /// Дізнатися, яка мітка відповідає значенню
@@ -104,6 +112,10 @@ pub fn run() -> ExitCode {
         Command::Scan(options) => scan::run(&options, output),
         Command::Clean(options) => clean::run(&options).map(|()| false),
         Command::Stream(options) => stream::run(&options, output).map(|()| false),
+        #[cfg(target_os = "linux")]
+        Command::Mount(options) => mount::run(&options, output).map(|()| false),
+        #[cfg(target_os = "linux")]
+        Command::Unmount(options) => unmount::run(&options).map(|()| false),
         Command::Check(options) => check::run(&options, output),
         Command::Label(options) => label::run(&options, output).map(|()| false),
         Command::Rules(options) => rules::run(&options, output).map(|()| false),
@@ -113,6 +125,7 @@ pub fn run() -> ExitCode {
         Ok(true) => ExitCode::from(1),
         // The reader of the output has seen enough, for example `head`.
         Err(Error::Output(error)) if error.kind() == ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(Error::Reported) => ExitCode::from(2),
         Err(error) => {
             eprintln!("Помилка: {error}");
             ExitCode::from(2)

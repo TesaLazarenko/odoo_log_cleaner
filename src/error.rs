@@ -23,6 +23,8 @@ pub(crate) enum Error {
     Output(io::Error),
     /// The input or the settings are wrong.
     Invalid(String),
+    /// Another process has already told the user about it.
+    Reported,
 }
 
 impl Error {
@@ -49,6 +51,7 @@ impl fmt::Display for Error {
             }
             Self::Output(source) => write!(out, "не вдалося вивести результат: {source}"),
             Self::Invalid(text) => out.write_str(text),
+            Self::Reported => Ok(()),
         }
     }
 }

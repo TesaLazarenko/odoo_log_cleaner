@@ -16,6 +16,8 @@ mod entry;
 mod error;
 mod feed;
 mod filter;
+#[cfg(target_os = "linux")]
+mod folder;
 mod json;
 mod kind;
 mod known;
@@ -25,7 +27,10 @@ mod prefix;
 mod record;
 mod source;
 mod target;
+mod text;
 mod time;
 mod view;
+#[cfg(target_os = "linux")]
+mod window;
 
 pub use cli::run;

@@ -8,20 +8,15 @@ use std::ops::Range;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
-use memchr::memchr;
-
 use crate::archive::{Packing, unpack};
-use crate::cutter::{Cutter, MARGIN, RECORD_LIMIT};
+use crate::cutter::Cutter;
 use crate::engine::Block;
 use crate::entry::Entry;
 use crate::error::{Error, Result};
 use crate::filter::{Filter, is_after, is_before};
-use crate::record::{Format, Layout, Records, next_record};
+use crate::record::{Layout, Records};
+use crate::text::{BLOCK, Text, too_long};
 
-/// Size of a block.
-const BLOCK: usize = 2 << 20;
-/// How much is read at a time while looking for a border.
-const STEP: u64 = 64 << 10;
 /// How much is read at a time from the beginning to the end.
 pub(crate) const CHUNK: usize = 1 << 20;
 /// The layout is recognised by this part of the log.
@@ -51,14 +46,6 @@ pub(crate) enum Job {
     Numbered(usize),
     /// The block came from an archive, which can be read only from the beginning to the end.
     Ready(Block),
-}
-
-/// A place between two blocks.
-#[derive(Clone, Copy)]
-struct Border {
-    offset: u64,
-    /// The border is inside a record.
-    soft: bool,
 }
 
 /// Reads a part of a file without moving its cursor.
@@ -180,7 +167,7 @@ impl Source {
     /// Returns the date of the first record that starts in these blocks and its block.
     fn first_stamp(&self, blocks: Range<usize>) -> Result<Option<(usize, String)>> {
         for index in blocks {
-            let block = self.block(index)?;
+            let block = self.text().block(index)?;
             let mut records = Records::new(&block.data, self.layout)
                 .skip_while(|(start, _)| *start < block.core.start);
             let entry = records.find_map(|(_, record)| Entry::read(record, self.layout));
@@ -207,7 +194,7 @@ impl Source {
 
     fn unpack_block(&self, input: &mut dyn Read, cutter: &mut Cutter) -> Result<Option<Block>> {
         loop {
-            let block = cutter.cut(BLOCK).map_err(|_| self.too_long())?;
+            let block = cutter.cut(BLOCK).map_err(|_| too_long(&self.path))?;
             if block.is_some() {
                 return Ok(block);
             }
@@ -223,7 +210,7 @@ impl Source {
     /// Reads the block if it is not ready yet.
     pub(crate) fn load(&self, job: Job) -> Result<Block> {
         match job {
-            Job::Numbered(index) => self.block(index),
+            Job::Numbered(index) => self.text().block(index),
             Job::Ready(block) => Ok(block),
         }
     }
@@ -242,82 +229,24 @@ impl Source {
 
     /// Offsets of the chosen blocks in the file.
     pub(crate) fn range(&self) -> Result<Range<u64>> {
-        let border = |index: usize| self.border((index * BLOCK) as u64);
+        let text = self.text();
+        let border = |index: usize| text.border((index * BLOCK) as u64);
         Ok(border(self.chosen.start)?.offset..border(self.chosen.end)?.offset)
     }
 
-    fn block(&self, index: usize) -> Result<Block> {
-        let start = self.border((index * BLOCK) as u64)?;
-        let end = self.border(((index + 1) * BLOCK) as u64)?;
-        if start.offset >= end.offset {
-            return Ok(Block {
-                data: Vec::new(),
-                core: 0..0,
-                offset: 0,
-            });
+    /// The part of the file that existed at the moment of opening.
+    fn text(&self) -> Text<'_> {
+        Text {
+            path: &self.path,
+            file: &self.file,
+            layout: self.layout,
+            size: self.size,
         }
-        let margin = |border: Border| if border.soft { MARGIN as u64 } else { 0 };
-        let from = start.offset.saturating_sub(margin(start));
-        let to = (end.offset + margin(end)).min(self.size);
-        let data = self.read(from, to)?;
-        let offset = |place: u64| usize::try_from(place - from).unwrap_or(usize::MAX);
-        Ok(Block {
-            core: offset(start.offset)..offset(end.offset),
-            data,
-            offset: from,
-        })
-    }
-
-    /// Finds the first border between records at or after `from`.
-    fn border(&self, from: u64) -> Result<Border> {
-        if from == 0 || from >= self.size {
-            return Ok(Border {
-                offset: from.min(self.size),
-                soft: false,
-            });
-        }
-        let mut line_break = None;
-        let mut position = from - 1;
-        while position < self.size && position < from + RECORD_LIMIT as u64 {
-            // The end of the step overlaps with the next one, so that no header is cut.
-            let data = self.read(position, (position + STEP + 1024).min(self.size))?;
-            if let Some(found) = next_record(&data, 0, self.layout) {
-                return Ok(Border {
-                    offset: position + found as u64,
-                    soft: false,
-                });
-            }
-            let found = memchr(b'\n', &data).map(|found| position + found as u64 + 1);
-            line_break = line_break.or(found);
-            if self.layout.format == Format::Plain && line_break.is_some() {
-                break;
-            }
-            position += STEP;
-        }
-        if position >= self.size {
-            return Ok(Border {
-                offset: self.size,
-                soft: false,
-            });
-        }
-        line_break
-            .map(|offset| Border { offset, soft: true })
-            .ok_or_else(|| self.too_long())
-    }
-
-    /// The error about a line that cannot be processed safely.
-    fn too_long(&self) -> Error {
-        too_long(&self.path)
     }
 
     /// Reads the bytes `from..to`, which must be inside the file.
     pub(crate) fn read(&self, from: u64, to: u64) -> Result<Vec<u8>> {
-        let size = usize::try_from(to - from).unwrap_or(usize::MAX);
-        let mut data = vec![0; size];
-        self.file
-            .read_exact_at(&mut data, from)
-            .map_err(Error::file("прочитати", &self.path))?;
-        Ok(data)
+        self.text().read(from, to)
     }
 
     /// Fails if the file has changed since it was opened.
@@ -332,12 +261,4 @@ impl Source {
             self.path.display()
         )))
     }
-}
-
-/// The error about a line that cannot be processed safely.
-pub(crate) fn too_long(path: &Path) -> Error {
-    let path = path.display();
-    Error::Invalid(format!(
-        "{path}: рядок довший за допустимий, лог не оброблено"
-    ))
 }

@@ -17,13 +17,13 @@ use crate::error::{Error, Result};
 use crate::source::CHUNK;
 
 /// The last record is considered complete after such a silence.
-const SILENCE: Duration = Duration::from_millis(200);
+pub(crate) const SILENCE: Duration = Duration::from_millis(200);
 /// Pause between the checks of a live log.
 const PAUSE: Duration = Duration::from_millis(50);
 /// Processes of Odoo pass to a new file one by one, so the old one is read for some time more.
 const FAREWELL: Duration = Duration::from_secs(1);
 /// How many of the last bytes are compared to notice that the file was written anew.
-const MARK: usize = 128;
+pub(crate) const MARK: usize = 128;
 
 /// What has happened in the source.
 #[derive(Debug, PartialEq, Eq)]

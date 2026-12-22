@@ -17,7 +17,8 @@ use crate::feed::{Event, Feed, Follower, Pipe, Reading};
 use crate::filter::{Filter, FilterOptions};
 use crate::mask::Mode;
 use crate::record::{Format, Layout};
-use crate::source::{SAMPLE, too_long};
+use crate::source::SAMPLE;
+use crate::text::too_long;
 
 /// The layout is looked for in this number of lines.
 const LINES: usize = 1000;

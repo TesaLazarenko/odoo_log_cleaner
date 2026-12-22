@@ -1,0 +1,10 @@
+2026-12-22 16:05:02,100 27 INFO odoo20 odoo.modules.loading: Modules loaded. 
+2026-12-22 16:05:04,222 27 INFO odoo20 odoo.http.server: 198.51.100.137 S/KXhOyo-W - [22/Dec/2026 16:05:04] "GET /my/orders/6?access_token=945ee317-86d2-4967-907a-d403375bfd5e HTTP/1.1" 200 47282 114 0.053 0.265 rw 
+2026-12-22 16:05:05,300 27 DEBUG odoo20 odoo.http.server: [RES] 198.51.100.137 S/KXhOyo-W
+[(b'server', b'odoo/20.0 python-h11/0.14.0'),
+ (b'set-cookie',
+  b'session_id=KXhOyo-WqTy6Yj4taAvW'
+  b'XI4ZSbjBPpoywRi8G6Zadjcf; Path=/; HttpOnly'),
+ (b'connection', b'close')] 
+2026-12-22 16:05:06,000 27 DEBUG odoo20 odoo.api: call res.users(5,).write({'name': 'Anna Koval', 'login': 'anna.koval@acme.example', 'password': 'Tr0ub4dor&3!'}) 
+2026-12-22 16:05:07,000 27 INFO odoo20 odoo.addons.mail.models.mail_mail: Greeting for Anna Koval is sent 

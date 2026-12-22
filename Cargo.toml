@@ -7,7 +7,23 @@ description = "CLI tool for processing and cleaning Odoo server logs"
 readme = "README.md"
 publish = false
 
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "olc"
+path = "src/main.rs"
+
 [dependencies]
+aho-corasick = "1.1.5"
+clap = { version = "4.6.10", features = ["derive"] }
+hmac = "0.13.0"
+memchr = "2.8.4"
+regex = "1.13.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+toml = "1.2.3"
 
 [lints.rust]
 unsafe_code = "forbid"

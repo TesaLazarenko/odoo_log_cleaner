@@ -1,3 +1,7 @@
-//! CLI tool for processing and cleaning Odoo server logs.
+//! Command-line entry point of `olc`, the Odoo log cleaner.
 
-fn main() {}
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    odoo_log_cleaner::run()
+}

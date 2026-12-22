@@ -1,0 +1,21 @@
+2026-12-22 16:05:02,100 27 INFO odoo17 odoo.modules.loading: Modules loaded. 
+2026-12-22 16:05:02,856 27 INFO odoo17 odoo.addons.base.models.res_users: Login successful for db:odoo17 login:anna.koval@acme.example from 2001:db8:6437::3894 
+2026-12-22 16:05:03,001 27 INFO odoo17 odoo.addons.base.models.res_users: Login failed for db:odoo17 login:Tr0ub4dor&3! from 198.51.100.137 
+2026-12-22 16:05:04,222 27 INFO odoo17 werkzeug: 198.51.100.137 - - [22/Dec/2026 16:05:04] "GET /my/orders/6?access_token=945ee317-86d2-4967-907a-d403375bfd5e HTTP/1.1" 200 - 114 0.053 0.265
+2026-12-22 16:05:05,300 27 INFO odoo17 werkzeug: 198.51.100.137 - - [22/Dec/2026 16:05:05] "GET /web/reset_password?token=aB3dE6gH9jK2mN5pQ8sT&signup_email=anna.koval%40acme.example HTTP/1.1" 200 - 9 0.010 0.020
+2026-12-22 16:05:06,010 27 INFO odoo17 odoo.addons.payment.controllers.main: Notification received:
+{'amount': '320.00',
+ 'card_number': '4111111111111111',
+ 'customer_phone': '+380671234567',
+ 'iban': 'DE07522180455429122757',
+ 'status': 'paid'} 
+2026-12-22 16:05:07,500 27 ERROR odoo17 odoo.http: Exception during request handling. 
+Traceback (most recent call last):
+  File "/opt/custom/crm.py", line 12, in sync
+    token = self._token(password)
+Exception: 401 for https://crm-bot:Tr0ub4dor&3!@api.crm.example/v2?api_key=k3yAb12Cd34Ef56Gh78
+2026-12-22 16:05:08,000 27 WARNING odoo17 odoo.addons.crm.sync: retry with k3yAb12Cd34Ef56Gh78 failed 
+2026-12-22 16:05:09,725 27 ERROR odoo17 odoo.sql_db: bad query: INSERT INTO "res_users" ("active", "login", "password") VALUES (true, 'crm-bot', 'Tr0ub4dor&3!') RETURNING "id"
+ERROR: duplicate key value violates unique constraint "res_users_login_key"
+DETAIL:  Key (login)=(crm-bot) already exists.
+ 

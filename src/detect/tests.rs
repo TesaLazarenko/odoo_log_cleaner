@@ -1,0 +1,200 @@
+//! Examples of what the rules hide and what they leave alone. All values are made up.
+
+use crate::config::Settings;
+use crate::mask::{Key, Mode};
+
+/// Cleans the text without a dictionary; the masks have no labels.
+fn clean(text: &str) -> String {
+    let key = Key::random().unwrap();
+    let engine = Settings::default().engine(Mode::Redact, &key).unwrap();
+    String::from_utf8(engine.clean_text(text.as_bytes()).0).unwrap()
+}
+
+fn check(cases: &[(&str, &str)]) {
+    for (text, expected) in cases {
+        assert_eq!(clean(text), *expected, "для {text}");
+    }
+}
+
+#[test]
+fn messages_of_odoo_are_known() {
+    check(&[
+        (
+            "Login successful for db:odoo17 login:anna@acme.example from 10.1.2.3",
+            "Login successful for db:odoo17 login:[EMAIL] from [IP]",
+        ),
+        (
+            "Login failed for db:odoo17 login:My secret 7 from 2001:db8::7",
+            "Login failed for db:odoo17 login:[LOGIN] from [IP]",
+        ),
+        (
+            "Password reset email sent for user <crm-bot> to <anna@acme.example>",
+            "Password reset email sent for user <[LOGIN]> to <[EMAIL]>",
+        ),
+        (
+            "Password change for 'crm-bot' (#5) by 'admin' (#2) from 10.1.2.3",
+            "Password change for '[LOGIN]' (#5) by '[LOGIN]' (#2) from [IP]",
+        ),
+        (
+            "User 2 inserts device log (blYkicMPGtLo4jY-TPTL6kETuMt6rVthZqKY7Su6S5)",
+            "User 2 inserts device log ([SESSION])",
+        ),
+        (
+            "call res.users(2,).change_password('0ld-Pass', 'N3w, Pass')",
+            "call res.users(2,).change_password('[PASSWORD]', '[PASSWORD]')",
+        ),
+        (
+            "10.1.2.3 S/KXhOyo-W - [22/Dec/2026 16:05:55] \"GET /web HTTP/1.1\" 200",
+            "[IP] S/[SESSION] - [22/Dec/2026 16:05:55] \"GET /web HTTP/1.1\" 200",
+        ),
+    ]);
+}
+
+#[test]
+fn links_lose_their_secrets() {
+    check(&[
+        (
+            "GET /my/orders/6?access_token=945ee317-86d2-4967-907a-d403375bfd5e&page=2 HTTP/1.1",
+            "GET /my/orders/6?access_token=[TOKEN]&page=2 HTTP/1.1",
+        ),
+        (
+            "GET /pay?customer_email=anna%40acme.example&customer_phone=%2B380671234567&amount=10",
+            "GET /pay?customer_email=[EMAIL]&customer_phone=[PHONE]&amount=10",
+        ),
+        (
+            "GET /web/login?redirect=%2Fweb%3Faccess_token%3DaB3dE6gH9jK2mN5p%26debug%3D1 HTTP",
+            "GET /web/login?redirect=%2Fweb%3Faccess_token%3D[TOKEN]%26debug%3D1 HTTP",
+        ),
+        (
+            "401 for https://crm-bot:s3cr3t%21@api.crm.example/v2",
+            "401 for https://[LOGIN]:[PASSWORD]@api.crm.example/v2",
+        ),
+        (
+            "&state={\"id\":+1,+\"csrf_token\":+\"KE0E0lpvTXWIZnZghfMOHyWe\",+\"d\":+\"odoo18\"}",
+            "&state={\"id\":+1,+\"csrf_token\":+\"[TOKEN]\",+\"d\":+\"odoo18\"}",
+        ),
+    ]);
+}
+
+#[test]
+fn fields_of_dictionaries_and_headers_are_hidden() {
+    check(&[
+        (
+            "{'name': 'Anna', 'phone': '+380671234567', 'password': \"it's\", 'active': True}",
+            "{'name': '[NAME]', 'phone': '[PHONE]', 'password': \"[PASSWORD]\", 'active': True}",
+        ),
+        (
+            "headers={'Authorization': 'Bearer aB3dE6gH9jK2', 'X-Api-Key': 'k3y-0123456789'}",
+            "headers={'Authorization': 'Bearer [TOKEN]', 'X-Api-Key': '[TOKEN]'}",
+        ),
+        (
+            "Cookie: frontend_lang=uk_UA; session_id=YGWLnrNIVkj1AHhE3t2g; cids=1",
+            "Cookie: frontend_lang=uk_UA; session_id=[SESSION]; cids=1",
+        ),
+        (
+            "{'card_number': '4111111111111111', 'iban': 'DE07522180455429122757'}",
+            "{'card_number': '[CARD]', 'iban': '[IBAN]'}",
+        ),
+        ("password = hunter2", "password = [PASSWORD]"),
+    ]);
+}
+
+#[test]
+fn values_split_by_the_log_are_joined() {
+    check(&[
+        (
+            "(b'set-cookie',\n  b'session_id=YGWLnrNIVkj1AHhE3t2g'\n  b'qTy6Yj4taAvWXI4Z; Path=/'),",
+            "(b'set-cookie',\n  b'session_id=[SESSION]'\n  b'; Path=/'),",
+        ),
+        (
+            "Content-Transfer-Encoding: quoted-printable\\r\\n\\r\\n\
+            href=3D\"/web/reset_password?token=3DoTIvMdp=\\r\\n69khAb3dE6gH&amp;db=3Dx\"",
+            "Content-Transfer-Encoding: quoted-printable\\r\\n\\r\\n\
+            href=3D\"/web/reset_password?token=3D[TOKEN]=\\r\\n&amp;db=3Dx\"",
+        ),
+    ]);
+}
+
+#[test]
+fn parts_of_a_letter_without_codes_are_read_as_they_are() {
+    check(&[(
+        "Content-Transfer-Encoding: quoted-printable\\r\\n?token=3DaB3dE6gH9jK2\\r\\n\
+        GET /my?access_token=71930a7f-79e8-4e8a-814b-d50764efd324 HTTP",
+        "Content-Transfer-Encoding: quoted-printable\\r\\n?token=3D[TOKEN]\\r\\n\
+        GET /my?access_token=[TOKEN] HTTP",
+    )]);
+}
+
+#[test]
+fn long_queries_and_lists_are_read_to_the_end() {
+    let query = |login: &str| {
+        let row = format!(" ('{login}', 1),").repeat(120_000);
+        format!("INSERT INTO \"res_users\" (\"login\", \"id\") VALUES{row}")
+    };
+    assert_eq!(clean(&query("crm-bot")), query("[LOGIN]"));
+    let list = |phone: &str| format!("'phone': [{}]", format!("'{phone}', ").repeat(12_000));
+    assert_eq!(clean(&list("067 123 45")), list("[PHONE]"));
+}
+
+#[test]
+fn sql_values_are_matched_with_columns() {
+    check(&[
+        (
+            "INSERT INTO \"res_users\" (\"active\", \"login\", \"password\") VALUES \
+            (true, 'crm-bot', 'S3cret'), (false, 'bob', NULL) RETURNING \"id\"",
+            "INSERT INTO \"res_users\" (\"active\", \"login\", \"password\") VALUES \
+            (true, '[LOGIN]', '[PASSWORD]'), (false, '[LOGIN]', NULL) RETURNING \"id\"",
+        ),
+        (
+            "Key (login)=(crm-bot) already exists.",
+            "Key (login)=([LOGIN]) already exists.",
+        ),
+    ]);
+}
+
+#[test]
+fn values_are_recognised_by_their_look() {
+    check(&[
+        (
+            "paid with 4111 1111 1111 1111 yesterday",
+            "paid with [CARD] yesterday",
+        ),
+        (
+            "got eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlLXZhbHVl!",
+            "got [TOKEN]!",
+        ),
+        ("ask anna.k@acme.example.", "ask [EMAIL]."),
+        (" <anna@acme.example>", " <[EMAIL]>"),
+    ]);
+}
+
+#[test]
+fn harmless_text_stays() {
+    for text in [
+        "Mozilla/5.0 (X11; Linux x86_64) Chrome/142.0.0.0 Safari/537.36",
+        "module base: version 17.0.1.3 loaded in 0.12s, 4021 queries",
+        "SELECT \"res_users\".\"id\", \"res_users\".\"login\", \"res_users\".\"password\" FROM x",
+        "  File \"/usr/lib/python3/odoo/http.py\", line 7, in check\n    token = self.get_token()",
+        "HTTP service (werkzeug) running on 127.0.0.1:8069",
+        "invalid token: expected string",
+        "<img src=\"/web/image/logo@2x.png\">",
+        "2026-12-22 16:06:57.718901 order 1234567890123456 of 01.02.2026",
+        "token=False, password=None, login=''",
+        "boundary=\"===============2969124372614800389==\"",
+        "code 'SO', name of the module: 'sale_management'",
+    ] {
+        assert_eq!(clean(text), text);
+    }
+}
+
+#[test]
+fn masks_are_not_secrets() {
+    for text in [
+        "login:[EMAIL:9c1f03ab72de] from 250.1.2.3",
+        "'Authorization': 'Bearer [TOKEN:9c1f03ab72de]', 'signature': '[TOKEN]'",
+        "https://[LOGIN:9c1f03ab72de]:[PASSWORD]@api.crm.example",
+        "sent for user <[EMAIL:9c1f03ab72de]> to <[EMAIL:9c1f03ab72de]>",
+    ] {
+        assert_eq!(clean(text), text);
+    }
+}

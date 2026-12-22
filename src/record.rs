@@ -4,6 +4,7 @@ use memchr::memchr;
 use memchr::memmem;
 
 use crate::bytes::{Bytes, is_blank, number};
+use crate::prefix::{Prefix, skip_colours};
 
 /// Length of the `2026-12-22 16:26:04,108` stamp.
 const STAMP: usize = 23;
@@ -19,22 +20,53 @@ pub(crate) enum Format {
     Plain,
 }
 
-impl Format {
-    /// Recognises the format by the first lines of the file.
+/// How the log is written: the format of the records and what stands before every line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Layout {
+    /// Format of the records.
+    pub(crate) format: Format,
+    /// Prefix of the lines.
+    pub(crate) prefix: Prefix,
+}
+
+impl Layout {
+    /// A text without records.
+    pub(crate) const PLAIN: Self = Self {
+        format: Format::Plain,
+        prefix: Prefix::None,
+    };
+
+    /// Recognises the layout by the first lines of the log.
     pub(crate) fn detect(sample: &[u8]) -> Self {
         let lines = || sample.split(|&byte| byte == b'\n').take(1000);
-        if lines().any(|line| Header::parse(line).is_some()) {
-            Self::Text
-        } else if lines().any(is_json_record) {
-            Self::Json
-        } else {
-            Self::Plain
+        let prefixes = std::iter::once(Prefix::None).chain(Prefix::ALL);
+        for prefix in prefixes {
+            let records = || {
+                lines().filter_map(move |line| {
+                    let length = prefix.length(line);
+                    (length > 0 || prefix == Prefix::None).then(|| line.tail(length))
+                })
+            };
+            let format = if records().any(|line| Header::parse(line).is_some()) {
+                Format::Text
+            } else if records().any(|line| is_json_record(line, prefix)) {
+                Format::Json
+            } else {
+                continue;
+            };
+            return Self { format, prefix };
         }
+        Self::PLAIN
     }
 }
 
-fn is_json_record(line: &[u8]) -> bool {
-    line.first() == Some(&b'{') && memmem::find(line, b"\"levelname\"").is_some()
+fn is_json_record(line: &[u8], prefix: Prefix) -> bool {
+    let name: &[u8] = if prefix == Prefix::DockerJson {
+        b"\\\"levelname\\\""
+    } else {
+        b"\"levelname\""
+    };
+    line.first() == Some(&b'{') && memmem::find(line, name).is_some()
 }
 
 /// The fixed part at the beginning of a text record.
@@ -98,13 +130,6 @@ fn word(line: &[u8], start: usize) -> Option<(&[u8], usize)> {
     (length > 0).then(|| (line.cut(start, start + length), start + length + 1))
 }
 
-fn skip_colours(line: &[u8], mut index: usize) -> usize {
-    while line.at(index) == 0x1b && line.at(index + 1) == b'[' {
-        index = line.skip(index + 2, |byte| byte.is_ascii_digit() || byte == b';') + 1;
-    }
-    index
-}
-
 fn is_stamp(line: &[u8]) -> bool {
     const SHAPE: &[u8; STAMP] = b"0000-00-00 00:00:00,000";
     line.len() > STAMP
@@ -120,20 +145,23 @@ fn is_stamp(line: &[u8]) -> bool {
 }
 
 /// Tells whether a record starts at the beginning of `line`.
-pub(crate) fn starts_record(line: &[u8], format: Format) -> bool {
-    match format {
-        Format::Text => is_stamp(line) && Header::parse(line.cut(0, 512)).is_some(),
+pub(crate) fn starts_record(line: &[u8], layout: Layout) -> bool {
+    match layout.format {
+        Format::Text => {
+            let line = line.tail(layout.prefix.length(line));
+            is_stamp(line) && Header::parse(line.cut(0, 512)).is_some()
+        }
         Format::Json => !line.is_empty(),
         Format::Plain => false,
     }
 }
 
 /// Finds the first record that starts after a line break at or after `from`.
-pub(crate) fn next_record(data: &[u8], from: usize, format: Format) -> Option<usize> {
+pub(crate) fn next_record(data: &[u8], from: usize, layout: Layout) -> Option<usize> {
     let mut position = from;
     loop {
         position += memchr(b'\n', data.tail(position))? + 1;
-        if starts_record(data.tail(position), format) {
+        if starts_record(data.tail(position), layout) {
             return Some(position);
         }
     }
@@ -143,16 +171,16 @@ pub(crate) fn next_record(data: &[u8], from: usize, format: Format) -> Option<us
 pub(crate) struct Records<'a> {
     data: &'a [u8],
     start: usize,
-    format: Format,
+    layout: Layout,
 }
 
 impl<'a> Records<'a> {
     /// Starts from the beginning of `data`.
-    pub(crate) fn new(data: &'a [u8], format: Format) -> Self {
+    pub(crate) fn new(data: &'a [u8], layout: Layout) -> Self {
         Self {
             data,
             start: 0,
-            format,
+            layout,
         }
     }
 }
@@ -165,7 +193,7 @@ impl<'a> Iterator for Records<'a> {
             return None;
         }
         let start = self.start;
-        self.start = next_record(self.data, start, self.format).unwrap_or(self.data.len());
+        self.start = next_record(self.data, start, self.layout).unwrap_or(self.data.len());
         Some((start, self.data.cut(start, self.start)))
     }
 }
@@ -197,11 +225,10 @@ mod tests {
     fn continuation_lines_belong_to_the_record() {
         let text = b"noise\n2026-12-22 16:26:04,108 34 INFO db a.b: one\n {'x': 1}\n\
             2026-12-22 of something\n2026-12-22 16:26:04,109 34 INFO db a.b: two\n";
-        let starts: Vec<usize> = Records::new(text, Format::Text)
-            .map(|item| item.0)
-            .collect();
+        let layout = Layout::detect(text);
+        let starts: Vec<usize> = Records::new(text, layout).map(|item| item.0).collect();
         assert_eq!(starts.len(), 3);
-        let joined: Vec<u8> = Records::new(text, Format::Text)
+        let joined: Vec<u8> = Records::new(text, layout)
             .flat_map(|item| item.1)
             .copied()
             .collect();
@@ -210,11 +237,31 @@ mod tests {
 
     #[test]
     fn formats_are_recognised() {
-        assert_eq!(Format::detect(LINE), Format::Text);
-        assert_eq!(
-            Format::detect(b"{\"a\": 1, \"levelname\": \"INFO\"}\n"),
-            Format::Json
-        );
-        assert_eq!(Format::detect(b"hello\n"), Format::Plain);
+        let json = r#"{"a": 1, "levelname": "INFO"}"#;
+        let text = String::from_utf8_lossy(LINE);
+        for (sample, format, prefix) in [
+            (text.to_string(), Format::Text, Prefix::None),
+            (json.to_owned(), Format::Json, Prefix::None),
+            (
+                format!("db-1 | x\nodoo-1 | {text}"),
+                Format::Text,
+                Prefix::Service,
+            ),
+            (format!("odoo-1 | {json}"), Format::Json, Prefix::Service),
+            (
+                format!("Dec 22 16:05:02 web odoo[1]: {text}"),
+                Format::Text,
+                Prefix::Journal,
+            ),
+            (
+                format!("{{\"log\":\"{text}\\n\",\"stream\":\"stderr\"}}"),
+                Format::Text,
+                Prefix::DockerJson,
+            ),
+            ("hello\n".to_owned(), Format::Plain, Prefix::None),
+        ] {
+            let layout = Layout::detect(format!("banner\n{sample}\n").as_bytes());
+            assert_eq!(layout, Layout { format, prefix }, "{sample}");
+        }
     }
 }

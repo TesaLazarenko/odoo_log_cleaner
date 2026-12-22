@@ -27,10 +27,10 @@ pub(crate) struct Collector {
 
 impl Collector {
     /// Remembers the value if it can be looked for without harming ordinary words.
-    pub(crate) fn add(&mut self, value: &[u8], kind: Kind) {
-        if is_searchable(value, kind) {
-            self.insert(value.into(), kind);
-        }
+    ///
+    /// Returns whether it is new.
+    pub(crate) fn add(&mut self, value: &[u8], kind: Kind) -> bool {
+        is_searchable(value, kind) && self.insert(value.into(), kind)
     }
 
     /// Adds the values of another collector.
@@ -41,14 +41,16 @@ impl Collector {
         }
     }
 
-    fn insert(&mut self, value: Box<[u8]>, kind: Kind) {
+    fn insert(&mut self, value: Box<[u8]>, kind: Kind) -> bool {
         if let Some(known) = self.values.get_mut(&value) {
             *known = kind.min(*known);
-        } else if self.values.len() < CAPACITY {
-            self.values.insert(value, kind);
-        } else {
-            self.is_full = true;
+            return false;
         }
+        self.is_full |= self.values.len() >= CAPACITY;
+        if !self.is_full {
+            self.values.insert(value, kind);
+        }
+        !self.is_full
     }
 
     /// Number of values.
@@ -73,9 +75,10 @@ fn is_searchable(value: &[u8], kind: Kind) -> bool {
 }
 
 /// Looks for the collected values in a text.
+#[derive(Default)]
 pub(crate) struct Known {
-    values: Values,
-    /// Lengths of the values that start with these eight bytes.
+    collector: Collector,
+    /// Lengths of the values that start with these eight bytes, the longest first.
     lengths: HashMap<u64, Vec<usize>>,
     /// Bits set for the beginnings of the values: most of the text is rejected by them.
     filter: Vec<u64>,
@@ -84,39 +87,50 @@ pub(crate) struct Known {
 impl Known {
     /// Prepares the search.
     pub(crate) fn new(collector: Collector) -> Self {
-        let mut lengths: HashMap<u64, Vec<usize>> = HashMap::new();
+        let mut lengths = HashMap::new();
         for value in collector.values.keys() {
-            let entry = lengths.entry(beginning(value, 0)).or_default();
-            if !entry.contains(&value.len()) {
-                entry.push(value.len());
-            }
+            index(&mut lengths, value);
         }
-        for entry in lengths.values_mut() {
-            entry.sort_unstable_by(|first, second| second.cmp(first));
-        }
-        let size = (lengths.len() / 2).next_power_of_two().max(1024);
-        let mut filter = vec![0; size];
-        for &start in lengths.keys() {
-            let (word, bit) = place(start, size);
-            if let Some(word) = filter.get_mut(word) {
-                *word |= bit;
-            }
-        }
+        let filter = filter(&lengths, lengths.len() / 2);
         Self {
-            values: collector.values,
+            collector,
             lengths,
             filter,
         }
     }
 
+    /// Adds a value; returns whether it is new.
+    pub(crate) fn add(&mut self, value: &[u8], kind: Kind) -> bool {
+        if !self.collector.add(value, kind) {
+            return false;
+        }
+        index(&mut self.lengths, value);
+        if self.lengths.len() > self.filter.len() {
+            self.filter = filter(&self.lengths, self.lengths.len() * 2);
+        } else {
+            mark(&mut self.filter, beginning(value, 0));
+        }
+        true
+    }
+
+    /// Number of values.
+    pub(crate) fn len(&self) -> usize {
+        self.collector.len()
+    }
+
+    /// Tells whether some values did not fit.
+    pub(crate) fn is_full(&self) -> bool {
+        self.collector.is_full
+    }
+
     /// Returns the kind of a value.
     pub(crate) fn kind(&self, value: &[u8]) -> Option<Kind> {
-        self.values.get(value).copied()
+        self.collector.values.get(value).copied()
     }
 
     /// Finds known values between the spans that are already found and adds them.
     pub(crate) fn extend(&self, text: &[u8], spans: &mut Vec<Span>) {
-        if self.values.is_empty() {
+        if self.collector.values.is_empty() {
             return;
         }
         let mut found = Vec::new();
@@ -172,6 +186,31 @@ impl Known {
     }
 }
 
+/// Remembers the length of a value under its beginning.
+fn index(lengths: &mut HashMap<u64, Vec<usize>>, value: &[u8]) {
+    let entry = lengths.entry(beginning(value, 0)).or_default();
+    if let Err(place) = entry.binary_search_by(|length| value.len().cmp(length)) {
+        entry.insert(place, value.len());
+    }
+}
+
+/// Builds a filter of at least `size` words for the beginnings.
+fn filter(lengths: &HashMap<u64, Vec<usize>>, size: usize) -> Vec<u64> {
+    let mut filter = vec![0; size.next_power_of_two().max(1024)];
+    for &start in lengths.keys() {
+        mark(&mut filter, start);
+    }
+    filter
+}
+
+/// Sets the bit of a beginning.
+fn mark(filter: &mut [u64], start: u64) {
+    let (word, bit) = place(start, filter.len());
+    if let Some(word) = filter.get_mut(word) {
+        *word |= bit;
+    }
+}
+
 fn beginning(value: &[u8], at: usize) -> u64 {
     <[u8; SHORTEST]>::try_from(value.cut(at, at + SHORTEST)).map_or(0, u64::from_le_bytes)
 }
@@ -212,6 +251,28 @@ mod tests {
         let found = find(&known, b"x abcdefgh-12, xabcdefghx");
         assert_eq!(found[0], (b"abcdefgh-12".to_vec(), Kind::Session));
         assert_eq!(found[1], (b"abcdefgh".to_vec(), Kind::Token));
+    }
+
+    #[test]
+    fn values_can_be_added_later() {
+        let mut known = Known::default();
+        let text = b"value-0000042 value-0003000 value-0000042-long";
+        assert_eq!(find(&known, text).len(), 0);
+        for number in 0..3000 {
+            let value = format!("{number:07}-value");
+            assert!(known.add(value.as_bytes(), Kind::Token));
+        }
+        assert!(known.add(b"value-0000042", Kind::Token));
+        assert!(known.add(b"value-0000042-long", Kind::Token));
+        assert!(!known.add(b"value-0000042", Kind::Session));
+        let found: Vec<_> = find(&known, text).into_iter().map(|item| item.0).collect();
+        assert_eq!(found, [&b"value-0000042"[..], b"value-0000042-long"]);
+        for number in 0..3000 {
+            assert_eq!(
+                find(&known, format!("{number:07}-value").as_bytes()).len(),
+                1
+            );
+        }
     }
 
     #[test]

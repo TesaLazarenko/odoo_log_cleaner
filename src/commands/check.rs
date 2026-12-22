@@ -7,14 +7,15 @@ use clap::Args;
 
 use super::scan::{Place, Report, Style};
 use super::{for_blocks, learn, open};
-use crate::bytes::Bytes;
+use crate::bytes::{Bytes, count_lines};
 use crate::cli::{ReadOptions, RuleOptions};
 use crate::config::Settings;
 use crate::engine::{Block, Engine};
 use crate::error::{Error, Result};
-use crate::files::{Source, count_lines};
+use crate::filter::Filter;
 use crate::known::Collector;
 use crate::mask::{Key, Mode};
+use crate::source::Source;
 
 /// How much of the files is compared to tell whether they have the same layout.
 const SAMPLE: u64 = 1 << 20;
@@ -44,7 +45,7 @@ pub(crate) struct Options {
 pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<bool> {
     let rules = &options.rules;
     let settings = Settings::load(rules.config.as_deref(), rules.known_values.as_deref())?;
-    let sources = open(&options.files, &options.read)?;
+    let sources = open(&options.files, &options.read, &Filter::default())?;
     let mut engine = settings.engine(Mode::Redact, &Key::random()?)?;
     let threads = options.read.threads();
     let style = Style {
@@ -99,7 +100,8 @@ fn compare(
 
 /// Tells whether the second file is the first one with stand-ins of the same length.
 fn has_same_layout(original: &Source, cleaned: &Source) -> Result<bool> {
-    if original.size != cleaned.size {
+    let is_packed = original.packing.is_some() || cleaned.packing.is_some();
+    if is_packed || original.size != cleaned.size {
         return Ok(false);
     }
     let size = original.size.min(SAMPLE);
@@ -119,7 +121,7 @@ fn survivors(
 ) -> Result<(usize, Vec<Place>)> {
     let copy = cleaned.read(block.offset, block.offset + block.data.len() as u64)?;
     let mut found = Vec::new();
-    engine.visit(block, original.format, |start, findings| {
+    engine.visit(block, original.layout, |start, findings| {
         for finding in findings {
             let is_same = finding.pieces.iter().all(|piece| {
                 let (from, to) = (start + piece.start, start + piece.end);
@@ -146,7 +148,7 @@ fn all_values(engine: &Engine, original: &Source, threads: usize) -> Result<Coll
     let mut all = Collector::default();
     let work = |block: &Block| {
         let mut found = Collector::default();
-        engine.visit(block, original.format, |_, findings| {
+        engine.visit(block, original.layout, |_, findings| {
             for finding in findings {
                 found.add(&finding.value, finding.span.kind);
             }

@@ -316,11 +316,12 @@ pub(crate) fn mask_length(text: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prefix::Prefix;
 
     fn value(text: &[u8], key: &str) -> Vec<u8> {
         let start = memchr::memmem::find(text, key.as_bytes()).unwrap();
         let (link, at) = link(text, &(start..start + key.len())).unwrap();
-        let view = View::new(text, 0);
+        let view = View::new(text, 0, Prefix::None);
         let range =
             string(text, at).map_or_else(|| at..bare(&view, at, link, false), Quoted::range);
         text[range].to_vec()
@@ -374,21 +375,21 @@ mod tests {
     #[test]
     fn password_punctuation_stays_inside() {
         let text = b"password=a&b;c)d, next";
-        let view = View::new(text, 0);
+        let view = View::new(text, 0, Prefix::None);
         assert_eq!(&text[9..bare(&view, 9, Link::Tight, true)], b"a&b;c)d,");
         let text = b"password=a&login=b";
-        let view = View::new(text, 0);
+        let view = View::new(text, 0, Prefix::None);
         assert_eq!(bare(&view, 9, Link::Tight, true), 10);
     }
 
     #[test]
     fn delimiters_of_a_nested_link_end_the_value() {
         let text = b"?redirect=%2Fx%3Ftoken%3Dabc%26a%3D1&b=2";
-        let view = View::new(text, 0);
+        let view = View::new(text, 0, Prefix::None);
         let at = memchr::memmem::find(view.text(), b"abc").unwrap();
         assert_eq!(bare(&view, at, Link::Tight, false), at + 3);
         let text = b"?password=a%26b&c=1";
-        let view = View::new(text, 0);
+        let view = View::new(text, 0, Prefix::None);
         assert_eq!(&view.text()[10..bare(&view, 10, Link::Tight, true)], b"a&b");
     }
 

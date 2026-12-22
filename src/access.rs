@@ -6,21 +6,21 @@ use crate::bytes::Bytes;
 
 /// One request.
 #[derive(Debug, PartialEq)]
-pub(super) struct Request {
+pub(crate) struct Request {
     /// `GET`, `POST` and so on.
-    pub(super) method: String,
+    pub(crate) method: String,
     /// Path without parameters; numbers and masks are replaced with `{…}`.
-    pub(super) route: String,
+    pub(crate) route: String,
     /// Status code.
-    pub(super) status: String,
+    pub(crate) status: String,
     /// Duration in seconds, if the line has it.
-    pub(super) seconds: Option<f64>,
+    pub(crate) seconds: Option<f64>,
 }
 
 impl Request {
     /// Parses `ip - - [date] "GET /path HTTP/1.1" 200 - 96 0.049 0.223`, with terminal colours
     /// or without, and the similar lines of Odoo 20.
-    pub(super) fn parse(message: &[u8]) -> Option<Self> {
+    pub(crate) fn parse(message: &[u8]) -> Option<Self> {
         let start = memmem::find(message, b"] \"")? + 3;
         let length = memmem::rfind(message.tail(start), b"\" ")?;
         let line = without_colours(message.cut(start, start + length));

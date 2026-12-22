@@ -8,15 +8,17 @@ use clap::Args;
 use serde_json::json;
 
 use super::{for_blocks, grouped, learn, open};
-use crate::bytes::Bytes;
+use crate::bytes::{Bytes, count_lines};
 use crate::cli::{ReadOptions, RuleOptions};
 use crate::config::Settings;
 use crate::detect::Rule;
 use crate::engine::{Block, Engine};
 use crate::error::Result;
-use crate::files::{Source, count_lines};
+use crate::filter::{Filter, FilterOptions};
 use crate::kind::Kind;
 use crate::mask::{Key, Mode};
+use crate::parallel::in_order;
+use crate::source::{CHUNK, Source};
 
 /// Options of the command.
 #[derive(Debug, Args)]
@@ -30,6 +32,8 @@ pub(crate) struct Options {
     /// Вивести результат у JSON; разом із --list – по об'єкту в рядку
     #[arg(long)]
     json: bool,
+    #[command(flatten)]
+    filter: FilterOptions,
     #[command(flatten)]
     rules: RuleOptions,
     #[command(flatten)]
@@ -72,8 +76,10 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<bool> {
         options.rules.config.as_deref(),
         options.rules.known_values.as_deref(),
     )?;
-    let sources = open(&options.files, &options.read)?;
+    let filter = Filter::new(&options.filter)?;
+    let sources = open(&options.files, &options.read, &filter)?;
     let mut engine = settings.engine(Mode::Redact, &Key::random()?)?;
+    engine.set_filter(filter);
     let threads = options.read.threads();
     learn(&mut engine, &sources, threads)?;
     let style = Style {
@@ -102,7 +108,7 @@ impl<'a> Report<'a> {
     pub(super) fn survey(&mut self, source: &Source, threads: usize) -> Result<()> {
         let engine = self.engine;
         let work = |block: &Block| Ok(places(engine, source, block));
-        let mut lines = 1;
+        let mut lines = 1 + skipped_lines(source, threads)?;
         for_blocks(source, threads, work, |(count, places)| {
             for mut place in places {
                 place.line += lines;
@@ -179,12 +185,28 @@ impl<'a> Report<'a> {
     }
 }
 
+/// Counts the lines before the first chosen block.
+fn skipped_lines(source: &Source, threads: usize) -> Result<usize> {
+    let end = source.range()?.start;
+    let starts = (0..end).step_by(CHUNK).map(Ok);
+    let work = |start: u64| {
+        let text = source.read(start, end.min(start + CHUNK as u64))?;
+        Ok(count_lines(&text))
+    };
+    let mut lines = 0;
+    in_order(starts, threads, work, |count| {
+        lines += count;
+        Ok(())
+    })?;
+    Ok(lines)
+}
+
 /// Finds secrets in a block; the lines are counted from its beginning.
 fn places(engine: &Engine, source: &Source, block: &Block) -> (usize, Vec<Place>) {
     let mut found = Vec::new();
     let mut line = 0;
     let mut counted = block.core.start;
-    engine.visit(block, source.format, |start, findings| {
+    engine.visit(block, source.layout, |start, findings| {
         for finding in findings {
             let at = start + finding.start();
             line += count_lines(block.data.cut(counted, at));

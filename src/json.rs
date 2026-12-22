@@ -17,6 +17,18 @@ pub(crate) struct Value {
     pub(crate) is_string: bool,
 }
 
+impl Value {
+    /// Returns the same value of a record that starts `offset` bytes earlier.
+    pub(crate) fn shifted(&self, offset: usize) -> Self {
+        let shift = |range: &Range<usize>| range.start + offset..range.end + offset;
+        Self {
+            name: shift(&self.name),
+            range: shift(&self.range),
+            is_string: self.is_string,
+        }
+    }
+}
+
 /// Returns the values of the record, or `None` if it is not a complete JSON object.
 ///
 /// A list of two strings is a header: the first string is the name of the second one.

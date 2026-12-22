@@ -7,7 +7,7 @@ use std::thread;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-use crate::commands::{check, clean, inspect, label, rules, scan};
+use crate::commands::{check, clean, inspect, label, rules, scan, stream};
 use crate::error::{Error, Result};
 use crate::mask::Mode;
 use crate::record::Format;
@@ -33,6 +33,8 @@ enum Command {
     Scan(scan::Options),
     /// Створити замаскований файл
     Clean(clean::Options),
+    /// Маскувати лог під час читання: файл, архів, стандартний вхід або живий лог
+    Stream(stream::Options),
     /// Перевірити, що у файлі не лишилося чутливих даних
     Check(check::Options),
     /// Дізнатися, яка мітка відповідає значенню
@@ -101,6 +103,7 @@ pub fn run() -> ExitCode {
         Command::Inspect(options) => inspect::run(&options, output).map(|()| false),
         Command::Scan(options) => scan::run(&options, output),
         Command::Clean(options) => clean::run(&options).map(|()| false),
+        Command::Stream(options) => stream::run(&options, output).map(|()| false),
         Command::Check(options) => check::run(&options, output),
         Command::Label(options) => label::run(&options, output).map(|()| false),
         Command::Rules(options) => rules::run(&options, output).map(|()| false),

@@ -3,20 +3,29 @@
 //! Every command uses the same pipeline: read the file in chunks, split it into records, detect
 //! secrets, replace them.
 
+mod access;
+mod archive;
 mod bytes;
 mod cli;
 mod commands;
 mod config;
+mod cutter;
 mod detect;
 mod engine;
+mod entry;
 mod error;
-mod files;
+mod feed;
+mod filter;
 mod json;
 mod kind;
 mod known;
 mod mask;
 mod parallel;
+mod prefix;
 mod record;
+mod source;
+mod target;
+mod time;
 mod view;
 
 pub use cli::run;

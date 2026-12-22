@@ -1,6 +1,6 @@
 //! Panic-free helpers for working with raw log bytes.
 
-use memchr::{memchr, memrchr};
+use memchr::{memchr, memchr_iter, memrchr};
 
 /// Bounds-checked access to a byte string.
 pub(crate) trait Bytes {
@@ -66,6 +66,11 @@ impl Bytes for [u8] {
             .rposition(|&byte| !accept(byte))
             .map_or(0, |found| found + 1)
     }
+}
+
+/// Counts line breaks.
+pub(crate) fn count_lines(text: &[u8]) -> usize {
+    memchr_iter(b'\n', text).count()
 }
 
 /// Letters, digits, the underscore and any non-ASCII byte.

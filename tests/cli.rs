@@ -1,79 +1,10 @@
 //! Runs the program on small sample logs. All values in the samples are made up.
 
+mod common;
+
 use std::fs;
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
 
-const LOGS: [&str; 3] = ["odoo17.log", "odoo20.log", "odoo20-json.log"];
-
-/// An empty directory for the files of one test.
-struct Folder(PathBuf);
-
-impl Folder {
-    fn new(name: &str) -> Self {
-        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-        if path.exists() {
-            fs::remove_dir_all(&path).unwrap();
-        }
-        fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-
-    fn path(&self, name: &str) -> String {
-        self.0.join(name).to_str().unwrap().to_owned()
-    }
-
-    fn write(&self, name: &str, text: &str) -> String {
-        fs::write(self.0.join(name), text).unwrap();
-        self.path(name)
-    }
-
-    fn read(&self, name: &str) -> String {
-        fs::read_to_string(self.0.join(name)).unwrap()
-    }
-
-    /// Runs the program in this directory.
-    fn run(&self, arguments: &[&str], input: &str) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_olc"))
-            .args(arguments)
-            .current_dir(&self.0)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stdin = child.stdin.take().unwrap();
-        // The program may finish without reading its input.
-        let _ = stdin.write_all(input.as_bytes());
-        drop(stdin);
-        child.wait_with_output().unwrap()
-    }
-
-    /// Runs the program, checks the exit code and returns the standard output.
-    fn expect(&self, code: i32, arguments: &[&str]) -> String {
-        let output = self.run(arguments, "");
-        let errors = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(code), "{arguments:?}: {errors}");
-        String::from_utf8(output.stdout).unwrap()
-    }
-
-    /// Cleans a sample into this directory and returns the result.
-    fn clean(&self, log: &str, options: &[&str]) -> String {
-        let source = sample(log);
-        self.expect(0, &[&["clean", &source, "-o", log], options].concat());
-        self.read(log)
-    }
-}
-
-fn sample(name: &str) -> String {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    folder.join(name).to_str().unwrap().to_owned()
-}
-
-fn read_sample(name: &str) -> String {
-    fs::read_to_string(sample(name)).unwrap()
-}
+use common::{Folder, LOGS, read_sample, sample};
 
 #[test]
 fn no_secret_survives_in_any_mode() {

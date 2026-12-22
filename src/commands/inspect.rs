@@ -2,7 +2,6 @@
 //!
 //! The statistics are gathered from the masked text, so secrets cannot get into the report.
 
-mod access;
 mod stats;
 
 use std::io::Write;
@@ -15,8 +14,9 @@ use crate::cli::{ReadOptions, RuleOptions};
 use crate::config::Settings;
 use crate::engine::{Block, Engine};
 use crate::error::Result;
-use crate::files::Source;
+use crate::filter::{Filter, FilterOptions};
 use crate::mask::{Key, Mode};
+use crate::source::Source;
 use stats::Stats;
 
 /// Options of the command.
@@ -32,6 +32,8 @@ pub(crate) struct Options {
     #[arg(long)]
     json: bool,
     #[command(flatten)]
+    filter: FilterOptions,
+    #[command(flatten)]
     rules: RuleOptions,
     #[command(flatten)]
     read: ReadOptions,
@@ -43,8 +45,10 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
         options.rules.config.as_deref(),
         options.rules.known_values.as_deref(),
     )?;
-    let sources = open(&options.files, &options.read)?;
+    let filter = Filter::new(&options.filter)?;
+    let sources = open(&options.files, &options.read, &filter)?;
     let mut engine = settings.engine(Mode::Redact, &Key::random()?)?;
+    engine.set_filter(filter);
     let threads = options.read.threads();
     learn(&mut engine, &sources, threads)?;
     for (index, source) in sources.iter().enumerate() {
@@ -63,9 +67,9 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
 
 fn gather(engine: &Engine, source: &Source, threads: usize) -> Result<Stats> {
     let work = |block: &Block| {
-        let text = engine.clean(block, source.format, |_, _| {});
+        let text = engine.clean(block, source.layout, |_, _| {});
         let mut stats = Stats::default();
-        stats.read(&text, source.format);
+        stats.read(&text, source.layout);
         Ok(stats)
     };
     let mut total = Stats::default();

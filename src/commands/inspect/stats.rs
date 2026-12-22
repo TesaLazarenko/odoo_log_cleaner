@@ -4,15 +4,14 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::io::Write;
 
-use memchr::memmem;
 use serde_json::{Value, json};
 
-use super::access::Request;
-use crate::bytes::Bytes;
+use crate::access::Request;
 use crate::commands::grouped;
+use crate::entry::{Entry, Topic};
 use crate::error::Result;
-use crate::files::Source;
-use crate::record::{Format, Header, Records};
+use crate::record::{Format, Layout, Records};
+use crate::source::Source;
 
 /// How many different errors and routes are counted; the rest are only summed up.
 const VARIETY: usize = 10_000;
@@ -20,16 +19,6 @@ const VARIETY: usize = 10_000;
 const SLOWEST: usize = 100;
 
 type Counts = BTreeMap<String, u64>;
-
-/// The parts of a record that matter for statistics.
-struct Entry<'a> {
-    stamp: String,
-    pid: String,
-    level: String,
-    database: String,
-    logger: String,
-    message: &'a [u8],
-}
 
 /// Requests to one route.
 #[derive(Default)]
@@ -61,62 +50,21 @@ pub(super) struct Stats {
 
 impl Stats {
     /// Reads a block of masked records.
-    pub(super) fn read(&mut self, text: &[u8], format: Format) {
-        for (_, record) in Records::new(text, format) {
-            if format == Format::Json {
-                self.read_json(record);
-            } else if let Some(header) = Header::parse(record) {
-                let text = |part: &[u8]| String::from_utf8_lossy(part).into_owned();
-                self.add(&Entry {
-                    stamp: text(header.stamp),
-                    pid: text(header.pid),
-                    level: text(header.level),
-                    database: text(header.database),
-                    logger: text(header.logger),
-                    message: record.tail(header.body),
-                });
+    pub(super) fn read(&mut self, text: &[u8], layout: Layout) {
+        for (_, record) in Records::new(text, layout) {
+            if let Some(entry) = Entry::read(record, layout) {
+                self.add(&entry);
             }
         }
-    }
-
-    fn read_json(&mut self, record: &[u8]) {
-        let Ok(value) = serde_json::from_slice::<Value>(record) else {
-            return;
-        };
-        let text = |name: &str| match value.get(name) {
-            Some(Value::String(text)) => text.clone(),
-            Some(Value::Number(number)) => number.to_string(),
-            _ => String::new(),
-        };
-        let mut message = text("message");
-        for name in ["exc_info", "exc_text"] {
-            let trace = text(name);
-            if !trace.is_empty() {
-                message.push('\n');
-                message.push_str(&trace);
-            }
-        }
-        let seconds = value
-            .get("created")
-            .and_then(Value::as_f64)
-            .unwrap_or_default();
-        self.add(&Entry {
-            stamp: stamp(seconds),
-            pid: text("process"),
-            level: text("levelname"),
-            database: text("dbname"),
-            logger: text("name"),
-            message: message.as_bytes(),
-        });
     }
 
     fn add(&mut self, entry: &Entry<'_>) {
         self.records += 1;
-        if self.first.is_empty() || entry.stamp < self.first {
-            self.first.clone_from(&entry.stamp);
+        if self.first.is_empty() || *entry.stamp < *self.first {
+            entry.stamp.as_ref().clone_into(&mut self.first);
         }
-        if entry.stamp > self.last {
-            self.last.clone_from(&entry.stamp);
+        if *entry.stamp > *self.last {
+            entry.stamp.as_ref().clone_into(&mut self.last);
         }
         count(&mut self.processes, &entry.pid);
         if entry.database != "?" {
@@ -126,17 +74,16 @@ impl Stats {
         count(&mut self.loggers, &entry.logger);
         self.is_old_http |= entry.logger == "werkzeug";
         self.is_new_http |= entry.logger == "odoo.http.server";
-        let request = Request::parse(entry.message)
-            // With the debug level Odoo 20 writes every request three times.
-            .filter(|_| !entry.message.starts_with(b"[RE"));
-        for topic in topics(entry, request.is_some()) {
-            count(&mut self.topics, topic);
+        for topic in Topic::ALL {
+            if topic.matches(entry) {
+                count(&mut self.topics, topic.title());
+            }
         }
-        if let Some(request) = request {
+        if let Some(request) = entry.request() {
             self.add_request(&request);
         }
-        if matches!(entry.level.as_str(), "ERROR" | "CRITICAL") {
-            count(&mut self.errors, &signature(entry.message));
+        if matches!(entry.level.as_ref(), "ERROR" | "CRITICAL") {
+            count(&mut self.errors, &signature(&entry.message));
         }
         if entry.message.starts_with(b"Login successful") {
             count(&mut self.logins, "successful");
@@ -201,8 +148,8 @@ impl Stats {
         self.is_old_http |= other.is_old_http;
     }
 
-    fn version(&self, format: Format) -> &'static str {
-        match (format, self.is_old_http, self.is_new_http) {
+    fn version(&self, layout: Layout) -> String {
+        let name = match (layout.format, self.is_old_http, self.is_new_http) {
             (Format::Plain, ..) => "довільний текст, записів Odoo не знайдено",
             (Format::Json, ..) => "JSON-лог Odoo 20",
             (Format::Text, true, false) => "текстовий лог Odoo 17–19",
@@ -211,6 +158,10 @@ impl Stats {
             (Format::Text, false, false) => {
                 "текстовий лог Odoo, версію не визначено: немає запитів"
             }
+        };
+        match layout.prefix.title() {
+            Some(prefix) => format!("{name}, {prefix}"),
+            None => name.to_owned(),
         }
     }
 
@@ -218,7 +169,7 @@ impl Stats {
     pub(super) fn print(&self, source: &Source, top: usize, output: &mut dyn Write) -> Result<()> {
         let megabytes = source.size.div_ceil(1 << 20);
         writeln!(output, "{}", source.path.display())?;
-        writeln!(output, "  Формат:    {}", self.version(source.format))?;
+        writeln!(output, "  Формат:    {}", self.version(source.layout))?;
         writeln!(
             output,
             "  Розмір:    {} МіБ, записів {}",
@@ -293,7 +244,7 @@ impl Stats {
         let slowest = self.slowest.iter().take(top);
         json!({
             "file": source.path.display().to_string(),
-            "format": self.version(source.format),
+            "format": self.version(source.layout),
             "bytes": source.size,
             "records": self.records,
             "first": self.first,
@@ -370,33 +321,6 @@ fn table(output: &mut dyn Write, title: &str, counts: &Counts, top: usize) -> Re
     Ok(())
 }
 
-/// Tells what the record is about.
-fn topics(entry: &Entry<'_>, is_request: bool) -> Vec<&'static str> {
-    let logger = entry.logger.as_str();
-    let has = |parts: &[&str]| parts.iter().any(|part| logger.contains(part));
-    let mentions = |text: &str| memmem::find(entry.message, text.as_bytes()).is_some();
-    let checks = [
-        ("HTTP", is_request),
-        ("SQL", has(&["odoo.sql_db"])),
-        ("RPC", has(&["odoo.api", "rpc", "service.model"])),
-        ("пошта", has(&["mail"])),
-        ("платежі", has(&["payment"])),
-        ("OAuth", has(&["oauth", "google", "microsoft"])),
-        (
-            "вебхуки",
-            mentions("/webhook") || mentions("/web/hook/") || mentions("Webhook"),
-        ),
-        ("cron", has(&["ir_cron", "WorkerCron"])),
-        ("входи", entry.message.starts_with(b"Login ")),
-        ("traceback", mentions("Traceback (most recent call last)")),
-    ];
-    checks
-        .into_iter()
-        .filter(|check| check.1)
-        .map(|check| check.0)
-        .collect()
-}
-
 /// Describes an error so that its repetitions look the same.
 fn signature(message: &[u8]) -> String {
     let text = String::from_utf8_lossy(message);
@@ -455,44 +379,9 @@ fn shorten(text: &str) -> String {
     result
 }
 
-/// Formats seconds since 1970 as the date of the text log, in UTC.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "the time of a record is a positive number far below the limits"
-)]
-fn stamp(seconds: f64) -> String {
-    let millis = (seconds.max(0.0) * 1000.0) as u64;
-    let (days, rest) = (millis / 86_400_000, millis % 86_400_000);
-    // Days are counted from 0000-03-01, so that a leap day ends its year.
-    let shifted = days + 719_468;
-    let era = shifted / 146_097;
-    let day_of_era = shifted % 146_097;
-    let year = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year + year / 4 - year / 100);
-    let shifted_month = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
-    let month = if shifted_month < 10 {
-        shifted_month + 3
-    } else {
-        shifted_month - 9
-    };
-    let year = year + era * 400 + u64::from(month <= 2);
-    let (hours, minutes) = (rest / 3_600_000, rest / 60_000 % 60);
-    let (seconds, millis) = (rest / 1000 % 60, rest % 1000);
-    format!("{year:04}-{month:02}-{day:02} {hours:02}:{minutes:02}:{seconds:02},{millis:03}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn dates_match_the_calendar() {
-        assert_eq!(stamp(0.0), "1970-01-01 00:00:00,000");
-        assert_eq!(stamp(951_782_400.5), "2000-02-29 00:00:00,500");
-        assert_eq!(stamp(1_797_955_489.8), "2026-12-22 16:04:49,800");
-    }
 
     #[test]
     fn repeated_errors_have_one_signature() {

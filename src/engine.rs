@@ -4,11 +4,13 @@ use std::ops::Range;
 
 use crate::bytes::Bytes;
 use crate::detect::{Detector, Method, Span};
+use crate::filter::Filter;
 use crate::json;
 use crate::kind::Kind;
 use crate::known::{Collector, Known};
 use crate::mask::{Masker, Mode};
-use crate::record::{Format, Header, Records};
+use crate::prefix::Prefix;
+use crate::record::{Format, Header, Layout, Records};
 use crate::view::View;
 
 /// A part of the file that is processed at once.
@@ -19,6 +21,28 @@ pub(crate) struct Block {
     pub(crate) core: Range<usize>,
     /// Offset of `data` in the file.
     pub(crate) offset: u64,
+}
+
+/// A record or its part that belongs to a block.
+struct Part<'a> {
+    /// Offset of the record in the data of the block.
+    start: usize,
+    /// The record with its context.
+    record: &'a [u8],
+    /// The part itself, relative to the record.
+    core: Range<usize>,
+}
+
+impl<'a> Part<'a> {
+    /// Returns `None` if the record is only a context of the block.
+    fn new(block: &Block, start: usize, record: &'a [u8]) -> Option<Self> {
+        let core = block.core.start.max(start)..block.core.end.min(start + record.len());
+        (core.start < core.end).then(|| Self {
+            start,
+            record,
+            core: core.start - start..core.end - start,
+        })
+    }
 }
 
 /// A secret in the raw text.
@@ -98,6 +122,7 @@ pub(crate) struct Engine {
     known: Option<Known>,
     allowed: Vec<Vec<u8>>,
     disabled: Vec<Kind>,
+    filter: Filter,
 }
 
 impl Engine {
@@ -114,7 +139,18 @@ impl Engine {
             known: None,
             allowed,
             disabled,
+            filter: Filter::default(),
         }
+    }
+
+    /// Sets which records are shown; the secrets are still learnt from all of them.
+    pub(crate) fn set_filter(&mut self, filter: Filter) {
+        self.filter = filter;
+    }
+
+    /// The filter.
+    pub(crate) fn filter(&self) -> &Filter {
+        &self.filter
     }
 
     /// Sets the dictionary of the values that are hidden wherever they occur.
@@ -128,25 +164,45 @@ impl Engine {
     }
 
     /// Finds secrets in one record.
-    pub(crate) fn find(&self, record: &[u8], format: Format) -> Vec<Finding> {
+    pub(crate) fn find(&self, record: &[u8], layout: Layout) -> Vec<Finding> {
+        let start = layout.prefix.length(record);
+        if layout.format == Format::Json && layout.prefix == Prefix::DockerJson {
+            return self.find_in_docker(record, start);
+        }
         let mut found = Vec::new();
-        if format == Format::Json
-            && let Some(values) = json::values(record)
+        if layout.format == Format::Json
+            && let Some(values) = json::values(record.tail(start))
         {
             for value in values {
-                self.find_in_json(record, &value, &mut found);
+                self.find_in_json(record, &value.shifted(start), &mut found);
             }
             return found;
         }
-        let body = match format {
-            Format::Text => Header::parse(record).map_or(0, |header| header.body),
-            Format::Json | Format::Plain => 0,
+        let header = match layout.format {
+            Format::Text => Header::parse(record.tail(start)),
+            Format::Json | Format::Plain => None,
         };
+        let body = start + header.map_or(0, |header| header.body);
         let raw = record.tail(body);
-        let view = View::new(raw, body);
+        let view = View::new(raw, body, layout.prefix);
         found = self.collect(&view, None, false);
-        if let Some(other) = view.without_letter(raw, false) {
+        if let Some(other) = view.without_letter(raw) {
             merge(&mut found, self.collect(&other, None, false));
+        }
+        found
+    }
+
+    /// Finds secrets in a JSON record that Docker has put inside a string of its own JSON.
+    fn find_in_docker(&self, record: &[u8], start: usize) -> Vec<Finding> {
+        let view = View::shell(record.tail(start), start, Prefix::DockerJson);
+        let layout = Layout {
+            format: Format::Json,
+            prefix: Prefix::None,
+        };
+        let mut found = self.find(view.text(), layout);
+        for finding in &mut found {
+            let pieces = finding.pieces.iter();
+            finding.pieces = pieces.flat_map(|piece| view.pieces(piece)).collect();
         }
         found
     }
@@ -163,7 +219,7 @@ impl Engine {
         let quoted = !value.is_string;
         let view = View::from_json(raw, value.range.start);
         let mut here = self.collect(&view, name, quoted);
-        if let Some(other) = view.without_letter(raw, true) {
+        if let Some(other) = view.without_letter(raw) {
             merge(&mut here, self.collect(&other, name, quoted));
         }
         found.append(&mut here);
@@ -195,9 +251,9 @@ impl Engine {
     }
 
     /// Remembers the secrets of the block that were recognised by their context.
-    pub(crate) fn learn(&self, block: &Block, format: Format, collector: &mut Collector) {
-        for (_, record) in Records::new(&block.data, format) {
-            for finding in self.find(record, format) {
+    pub(crate) fn learn(&self, block: &Block, layout: Layout, collector: &mut Collector) {
+        for (_, record) in Records::new(&block.data, layout) {
+            for finding in self.find(record, layout) {
                 if finding.is_from_context() && !finding.span.plain {
                     collector.add(&finding.value, finding.span.kind);
                 }
@@ -236,6 +292,16 @@ impl Engine {
         output.extend_from_slice(record.cut(done, core.end));
     }
 
+    /// Number of values in the dictionary.
+    pub(crate) fn known_count(&self) -> usize {
+        self.known.as_ref().map_or(0, Known::len)
+    }
+
+    /// Tells whether the dictionary has no room for new values.
+    pub(crate) fn is_full(&self) -> bool {
+        self.known.as_ref().is_some_and(Known::is_full)
+    }
+
     /// Returns the masks for all pieces of the value.
     ///
     /// A label takes the place of the first piece, the others disappear.
@@ -269,49 +335,100 @@ impl Engine {
         masks
     }
 
-    /// Passes every record that belongs to the block and its secrets to `visit`.
+    /// Passes every chosen record that belongs to the block and its secrets to `visit`.
     pub(crate) fn visit(
         &self,
         block: &Block,
-        format: Format,
+        layout: Layout,
         mut visit: impl FnMut(usize, &[Finding]),
     ) {
-        for (start, record) in Records::new(&block.data, format) {
-            let core = block.core.start.max(start)..block.core.end.min(start + record.len());
-            let mut findings = self.find(record, format);
-            findings.retain(|finding| core.contains(&(start + finding.start())));
-            if !core.is_empty() {
-                visit(start, &findings);
+        for part in self.parts(block, layout) {
+            let mut findings = self.find(part.record, layout);
+            if self.filter.has_expression()
+                && self.masked(&part, &findings, &mut Vec::new()).is_none()
+            {
+                continue;
             }
+            findings.retain(|finding| part.core.contains(&finding.start()));
+            visit(part.start, &findings);
         }
     }
 
-    /// Cleans the block; `visit` receives every record that belongs to it and its secrets.
+    /// Cleans the block; `visit` receives every chosen record that belongs to it and its secrets.
     pub(crate) fn clean(
         &self,
         block: &Block,
-        format: Format,
+        layout: Layout,
         mut visit: impl FnMut(usize, &[Finding]),
     ) -> Vec<u8> {
         let mut output = Vec::with_capacity(block.core.len() + block.core.len() / 8);
-        for (start, record) in Records::new(&block.data, format) {
-            let core = block.core.start.max(start)..block.core.end.min(start + record.len());
-            if core.start >= core.end {
-                continue;
+        for part in self.parts(block, layout) {
+            let mut findings = self.find(part.record, layout);
+            if self.masked(&part, &findings, &mut output).is_some() {
+                findings.retain(|finding| part.core.contains(&finding.start()));
+                visit(part.start, &findings);
             }
-            let mut findings = self.find(record, format);
-            let core = core.start - start..core.end - start;
-            self.write(record, &findings, &core, &mut output);
-            findings.retain(|finding| core.contains(&finding.start()));
-            visit(start, &findings);
         }
         output
     }
 
+    /// Cleans the block and remembers its secrets for the text that follows.
+    pub(crate) fn clean_and_learn(&mut self, block: &Block, layout: Layout) -> Vec<u8> {
+        let mut output = Vec::with_capacity(block.core.len() + block.core.len() / 8);
+        for (start, record) in Records::new(&block.data, layout) {
+            let Some(part) = Part::new(block, start, record) else {
+                continue;
+            };
+            let mut findings = self.find(record, layout);
+            if self.remember(&findings) {
+                findings = self.find(record, layout);
+            }
+            if self.is_chosen(&part, layout) {
+                self.masked(&part, &findings, &mut output);
+            }
+        }
+        output
+    }
+
+    /// Adds the secrets recognised by context to the dictionary; returns whether any is new.
+    fn remember(&mut self, findings: &[Finding]) -> bool {
+        let known = self.known.get_or_insert_default();
+        let mut is_new = false;
+        for finding in findings {
+            if finding.is_from_context() && !finding.span.plain {
+                is_new |= known.add(&finding.value, finding.span.kind);
+            }
+        }
+        is_new
+    }
+
+    /// Iterates over the records that belong to the block and pass the filter by their fields.
+    fn parts<'a>(&'a self, block: &'a Block, layout: Layout) -> impl Iterator<Item = Part<'a>> {
+        Records::new(&block.data, layout)
+            .filter_map(|(start, record)| Part::new(block, start, record))
+            .filter(move |part| self.is_chosen(part, layout))
+    }
+
+    /// A part of a long record has no fields: it is never lost, unlike a text before all records.
+    fn is_chosen(&self, part: &Part<'_>, layout: Layout) -> bool {
+        let accepted = self.filter.accepts(part.record, layout);
+        accepted.unwrap_or(layout.format != Format::Plain && part.core.start > 0)
+    }
+
+    /// Appends the masked record to `output`, or returns `None` if the filter does not want it.
+    fn masked(&self, part: &Part<'_>, findings: &[Finding], output: &mut Vec<u8>) -> Option<()> {
+        let length = output.len();
+        self.write(part.record, findings, &part.core, output);
+        let is_wanted = self.filter.finds(output.tail(length));
+        if !is_wanted {
+            output.truncate(length);
+        }
+        is_wanted.then_some(())
+    }
+
     /// Cleans a short text, for example a line typed by the user.
     pub(crate) fn clean_text(&self, text: &[u8]) -> (Vec<u8>, Vec<Finding>) {
-        let format = Format::detect(text);
-        let findings = self.find(text, format);
+        let findings = self.find(text, Layout::detect(text));
         let mut output = Vec::new();
         self.write(text, &findings, &(0..text.len()), &mut output);
         (output, findings)

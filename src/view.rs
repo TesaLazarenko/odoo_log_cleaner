@@ -10,6 +10,7 @@ use std::ops::Range;
 use memchr::{memchr, memchr_iter, memmem};
 
 use crate::bytes::{Bytes, hex_pair, is_blank, is_quote};
+use crate::prefix::{Prefix, docker_json_end};
 
 /// Raw bytes `start..end` that produced one character.
 type Origin = (u32, u32);
@@ -21,47 +22,69 @@ pub(crate) struct View<'a> {
     /// How many times each character was percent-encoded; empty when nothing was.
     depths: Vec<u8>,
     base: usize,
+    shell: Shell,
     /// The codes of a quoted-printable letter are decoded.
     is_letter: bool,
 }
 
+/// What the message is wrapped in.
+#[derive(Clone, Copy)]
+enum Shell {
+    /// The lines have prefixes; the one of the first line is not a part of the view.
+    Lines(Prefix),
+    /// The message is a JSON string.
+    Json,
+}
+
 impl<'a> View<'a> {
     /// Builds a view of a message whose first byte is at `base` in the record.
-    pub(crate) fn new(raw: &'a [u8], base: usize) -> Self {
-        Self::raw(raw, base).decode_all()
+    pub(crate) fn new(raw: &'a [u8], base: usize, prefix: Prefix) -> Self {
+        Self::raw(raw, base, Shell::Lines(prefix)).decode_all()
     }
 
     /// Builds a view of the contents of a JSON string.
     pub(crate) fn from_json(raw: &'a [u8], base: usize) -> Self {
-        Self::raw(raw, base).decode_json().decode_all()
+        Self::raw(raw, base, Shell::Json).decode_all()
     }
 
     /// Builds another view of a letter, if this is one, with its codes as they are.
     ///
     /// Only some parts of a record are encoded; in the others `token=71af` is not `tokenqaf`.
-    pub(crate) fn without_letter(&self, raw: &'a [u8], is_json: bool) -> Option<Self> {
-        let view = Self::raw(raw, self.base);
-        self.is_letter.then(|| {
-            let view = if is_json { view.decode_json() } else { view };
-            view.join_literals().decode_percents()
-        })
+    pub(crate) fn without_letter(&self, raw: &'a [u8]) -> Option<Self> {
+        let view = || Self::raw(raw, self.base, self.shell).join_literals();
+        self.is_letter.then(|| view().decode_percents())
     }
 
-    fn raw(raw: &'a [u8], base: usize) -> Self {
+    /// Builds a view where only the prefixes of the lines are removed.
+    pub(crate) fn shell(raw: &'a [u8], base: usize, prefix: Prefix) -> Self {
+        Self::raw(raw, base, Shell::Lines(prefix))
+    }
+
+    fn raw(raw: &'a [u8], base: usize, shell: Shell) -> Self {
         Self {
             text: Cow::Borrowed(raw),
             origins: None,
             depths: Vec::new(),
             base,
+            shell,
             is_letter: false,
         }
+        .without_shell()
     }
 
-    fn decode_json(self) -> Self {
-        if memchr(b'\\', &self.text).is_some() {
-            self.map(json_step)
-        } else {
-            self
+    /// Takes the message out of its shell.
+    fn without_shell(self) -> Self {
+        let has = |byte: u8| memchr(byte, &self.text).is_some();
+        match self.shell {
+            Shell::Json if has(b'\\') => self.map(json_step),
+            Shell::Lines(Prefix::DockerJson) => self.map(docker_json_step),
+            Shell::Lines(prefix) if prefix != Prefix::None && has_more_lines(&self.text) => self
+                .map(match prefix {
+                    Prefix::Service => service_step,
+                    Prefix::Time => time_step,
+                    _ => journal_step,
+                }),
+            _ => self,
         }
     }
 
@@ -142,6 +165,7 @@ impl<'a> View<'a> {
             origins: Some(origins),
             depths,
             base: self.base,
+            shell: self.shell,
             is_letter: self.is_letter,
         }
     }
@@ -213,6 +237,56 @@ impl Step {
                 length: size,
             },
         }
+    }
+}
+
+/// Returns the message without the prefixes of its lines.
+///
+/// The prefix of the first line must be already cut off.
+pub(crate) fn without_prefixes(raw: &[u8], prefix: Prefix) -> Cow<'_, [u8]> {
+    View::shell(raw, 0, prefix).text
+}
+
+/// Tells whether there is another line after the first one.
+fn has_more_lines(text: &[u8]) -> bool {
+    memchr(b'\n', text).is_some_and(|found| found + 1 < text.len())
+}
+
+fn service_step(text: &[u8], index: usize) -> Step {
+    prefix_step(text, index, Prefix::Service)
+}
+
+fn time_step(text: &[u8], index: usize) -> Step {
+    prefix_step(text, index, Prefix::Time)
+}
+
+fn journal_step(text: &[u8], index: usize) -> Step {
+    prefix_step(text, index, Prefix::Journal)
+}
+
+/// Drops the prefix at the beginning of a line.
+fn prefix_step(text: &[u8], index: usize, prefix: Prefix) -> Step {
+    if text.before(index) == b'\n' {
+        let length = prefix.length(text.tail(index));
+        if length > 0 {
+            return Step::nothing(length);
+        }
+    }
+    Step::byte(1, text.at(index))
+}
+
+/// Joins the strings from the lines `{"log":"…","stream":"…","time":"…"}`.
+///
+/// Docker cuts long lines, so the pieces are joined without a line break unless they have it.
+fn docker_json_step(text: &[u8], index: usize) -> Step {
+    let step = prefix_step(text, index, Prefix::DockerJson);
+    if step.output.length == 0 {
+        return step;
+    }
+    match text.at(index) {
+        b'"' => docker_json_end(text.tail(index)).map_or(step, Step::nothing),
+        b'\\' => json_step(text, index),
+        _ => step,
     }
 }
 
@@ -337,7 +411,7 @@ mod tests {
 
     #[test]
     fn plain_text_is_borrowed() {
-        let view = View::new(b"100% sure", 7);
+        let view = View::new(b"100% sure", 7, Prefix::None);
         assert!(view.origins.is_none());
         assert_eq!(view.pieces(&(0..3)).first(), Some(&(7..10)));
     }
@@ -345,14 +419,14 @@ mod tests {
     #[test]
     fn wrapped_literals_are_joined() {
         let raw = b"(b'session_id=abc'\n  b'def; Path=/')";
-        let view = View::new(raw, 0);
+        let view = View::new(raw, 0, Prefix::None);
         assert_eq!(raw_of(raw, &view, b"abcdef"), [b"abc", b"def"]);
     }
 
     #[test]
     fn nested_percent_codes_are_decoded() {
         let raw = b"mail%3Dbuyer%2540acme.example";
-        let view = View::new(raw, 0);
+        let view = View::new(raw, 0, Prefix::None);
         assert_eq!(view.text(), b"mail=buyer@acme.example");
         assert_eq!((view.depth(0), view.depth(4), view.depth(10)), (0, 1, 2));
         assert_eq!(raw_of(raw, &view, b"buyer@acme"), [b"buyer%2540acme"]);
@@ -361,11 +435,25 @@ mod tests {
     #[test]
     fn quoted_printable_links_are_joined() {
         let raw = br"Encoding: quoted-printable\r\n?token=3DoTIv=\r\n69kh\r\n";
-        let view = View::new(raw, 0);
+        let view = View::new(raw, 0, Prefix::None);
         assert_eq!(
             raw_of(raw, &view, b"token=oTIv69kh"),
             [&b"token=3DoTIv"[..], b"69kh"]
         );
+    }
+
+    #[test]
+    fn prefixes_do_not_break_values() {
+        let raw = b"one 'abc'\nodoo-1  |   b'def'\nodoo-1  | end\n";
+        let view = View::new(raw, 0, Prefix::Service);
+        assert_eq!(view.text(), b"one 'abcdef'\nend\n");
+        assert_eq!(raw_of(raw, &view, b"abcdef"), [b"abc", b"def"]);
+
+        let end = r#"","stream":"stderr","time":"2026-12-22T16:05:02Z"}"#;
+        let raw = format!("say \\\"ab{end}\n{{\"log\":\"cd\\\"\\n{end}\n");
+        let view = View::new(raw.as_bytes(), 0, Prefix::DockerJson);
+        assert_eq!(view.text(), b"say \"abcd\"\n");
+        assert_eq!(raw_of(raw.as_bytes(), &view, b"abcd"), [b"ab", b"cd"]);
     }
 
     #[test]

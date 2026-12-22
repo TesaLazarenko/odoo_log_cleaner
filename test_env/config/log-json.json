@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "formatters": {"json": {"()": "odoo.logging.JSONFormatter"}},
+  "handlers": {
+    "file": {
+      "class": "logging.handlers.WatchedFileHandler",
+      "filename": "/logs/odoo-json.log",
+      "formatter": "json"
+    }
+  },
+  "root": {"level": "INFO", "handlers": ["file"]}
+}

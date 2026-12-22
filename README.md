@@ -9,6 +9,12 @@
 Потрібен [rustup](https://rustup.rs). Версія Rust (1.100.1) зафіксована в
 `rust-toolchain.toml`, rustup підбере її автоматично.
 
+## Тестові логи
+
+Інстанси Odoo 17–20, які генерують логи для розробки, описано в
+[test_env/README.md](test_env/README.md). Логи не зберігаються в git, їх створює
+`./test_env/lab.sh up`.
+
 ## Перевірки
 
 ```bash

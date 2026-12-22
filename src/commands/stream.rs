@@ -56,7 +56,7 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
         options.rules.config.as_deref(),
         options.rules.known_values.as_deref(),
     )?;
-    let filter = Filter::new(&options.filter)?;
+    let filter = Filter::new(&options.filter, settings.zone.as_ref())?;
     let mode = choose_mode(options.mode, settings.mode);
     let engine = settings.engine(mode, &key(options.key_file.as_deref())?)?;
     let file = options

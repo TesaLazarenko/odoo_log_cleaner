@@ -8,6 +8,8 @@
 > Статус: усі три етапи плану готові: файли й архіви, потік (`stream`), віртуальний файл (`mount`).
 > Що і чому робимо: [docs/PLAN.md](docs/PLAN.md).
 
+**Як користуватися:** [посібник користувача](docs/USER_GUIDE.md).
+
 ## Використання
 
 ```bash
@@ -49,6 +51,7 @@ olc unmount ./view
 
 ```bash
 olc clean odoo.log -o part.log --since "2026-12-22 16:00" --until "2026-12-22 17:00"
+olc clean odoo.log -o november.log --since 2026-11-01 --until 2026-11-30 --tz Europe/Kyiv
 olc stream --level error --db shop odoo.log    # помилки однієї бази
 olc stream --only http,payment --grep "webhook" odoo.log
 ```

@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use jiff::tz::TimeZone;
 use regex::bytes::Regex;
 use serde::Deserialize;
 
@@ -11,6 +12,7 @@ use crate::engine::Engine;
 use crate::error::{Error, Result};
 use crate::kind::{Kind, KindNames};
 use crate::mask::{Key, Masker, Mode};
+use crate::time;
 
 /// Name of the settings file that is read from the current directory.
 const DEFAULT: &str = "olc.toml";
@@ -20,6 +22,7 @@ const DEFAULT: &str = "olc.toml";
 #[serde(deny_unknown_fields)]
 struct File {
     mode: Option<Mode>,
+    tz: Option<String>,
     #[serde(default)]
     disable: Vec<String>,
     #[serde(default)]
@@ -44,6 +47,8 @@ pub(crate) struct Settings {
     pub(crate) path: Option<PathBuf>,
     /// Preferred mode of masking.
     pub(crate) mode: Option<Mode>,
+    /// Time zone of the times that the user types.
+    pub(crate) zone: Option<TimeZone>,
     /// Kinds that are not masked.
     pub(crate) disabled: Vec<Kind>,
     /// Values that are not masked.
@@ -86,6 +91,7 @@ impl Settings {
         let file: File = toml::from_str(text).map_err(|error| Error::Invalid(error.to_string()))?;
         let mut settings = Self {
             mode: file.mode,
+            zone: file.tz.as_deref().map(time::zone).transpose()?,
             ..Self::default()
         };
         for entry in file.rule {
@@ -142,12 +148,13 @@ mod tests {
     #[test]
     fn the_documented_example_is_valid() {
         let settings = Settings::parse(
-            "mode = \"label\"\ndisable = [\"ip\"]\nallow = [\"a@b.example\"]\n\
+            "mode = \"label\"\ntz = \"Europe/Kyiv\"\ndisable = [\"ip\"]\nallow = [\"a@b.example\"]\n\
             [[rule]]\nkind = \"token\"\nfield = \"x_partner_secret\"\n\
             [[rule]]\nkind = \"customer\"\npattern = 'CUST-\\d{8}'\n",
         )
         .unwrap();
         assert_eq!(settings.mode, Some(Mode::Label));
+        assert!(settings.zone.is_some());
         assert_eq!(settings.disabled, [Kind::Ip]);
         assert_eq!(settings.rules.len(), 2);
     }
@@ -157,6 +164,7 @@ mod tests {
         for text in [
             "mod = \"label\"",
             "mode = \"hide\"",
+            "tz = \"Kyiv\"",
             "disable = [\"ips\"]",
             "[[rule]]\nkind = \"token\"",
             "[[rule]]\nkind = \"token\"\nfield = \"a\"\npattern = \"b\"",

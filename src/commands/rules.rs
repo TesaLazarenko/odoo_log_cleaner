@@ -3,6 +3,7 @@
 use std::io::{self, IsTerminal, Read, Write};
 
 use clap::{Args, Subcommand};
+use jiff::tz::TimeZone;
 
 use crate::cli::{RuleOptions, choose_mode};
 use crate::config::Settings;
@@ -85,6 +86,9 @@ fn list(settings: &Settings, output: &mut dyn Write) -> Result<()> {
             "  {:<10} {name}: {text}",
             settings.names.name(*kind)
         )?;
+    }
+    if let Some(name) = settings.zone.as_ref().and_then(TimeZone::iana_name) {
+        writeln!(output, "  часова зона: {name}")?;
     }
     writeln!(output, "  дозволених значень: {}", settings.allowed.len())?;
     Ok(())

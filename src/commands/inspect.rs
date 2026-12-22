@@ -45,7 +45,7 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
         options.rules.config.as_deref(),
         options.rules.known_values.as_deref(),
     )?;
-    let filter = Filter::new(&options.filter)?;
+    let filter = Filter::new(&options.filter, settings.zone.as_ref())?;
     let sources = open(&options.files, &options.read, &filter)?;
     let mut engine = settings.engine(Mode::Redact, &Key::random()?)?;
     engine.set_filter(filter);

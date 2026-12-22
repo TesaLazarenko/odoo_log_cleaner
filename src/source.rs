@@ -48,6 +48,9 @@ pub(crate) enum Job {
     Ready(Block),
 }
 
+/// Blocks of one log in the order of processing.
+pub(crate) type Jobs<'a> = Box<dyn Iterator<Item = Result<Job>> + Send + 'a>;
+
 /// Reads a part of a file without moving its cursor.
 struct Part<'a> {
     file: &'a File,
@@ -179,7 +182,7 @@ impl Source {
     }
 
     /// Returns the blocks to process.
-    pub(crate) fn jobs(&self) -> Result<Box<dyn Iterator<Item = Result<Job>> + Send + '_>> {
+    pub(crate) fn jobs(&self) -> Result<Jobs<'_>> {
         if self.packing.is_none() {
             let numbers = self.chosen.clone();
             return Ok(Box::new(numbers.map(|index| Ok(Job::Numbered(index)))));
@@ -190,6 +193,16 @@ impl Source {
             let block = self.unpack_block(&mut input, &mut cutter).transpose()?;
             Some(block.map(Job::Ready))
         })))
+    }
+
+    /// Returns the blocks that [`Source::jobs`] skips.
+    pub(crate) fn skipped_jobs(&self) -> impl Iterator<Item = Result<Job>> + Send + use<> {
+        let total = match self.packing {
+            None => self.blocks(),
+            Some(_) => 0,
+        };
+        let numbers = (0..self.chosen.start.min(total)).chain(self.chosen.end..total);
+        numbers.map(|index| Ok(Job::Numbered(index)))
     }
 
     fn unpack_block(&self, input: &mut dyn Read, cutter: &mut Cutter) -> Result<Option<Block>> {

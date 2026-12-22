@@ -25,7 +25,7 @@ use crate::known::Collector;
 use crate::mask::Key;
 use crate::parallel::in_order;
 use crate::record::Format;
-use crate::source::Source;
+use crate::source::{Jobs, Source};
 
 /// Opens the logs and finds the parts of them that may have records for the filter.
 fn open(files: &[PathBuf], options: &ReadOptions, filter: &Filter) -> Result<Vec<Source>> {
@@ -122,19 +122,27 @@ fn clean_blocks(
 
 /// The first pass: collects the secrets recognised by context and gives them to the engine.
 ///
-/// The filter does not matter here, except that the blocks outside the chosen time are not read.
+/// The whole log is read, whatever the filter is: a secret of the chosen time may be recognisable
+/// only in an earlier or a later record. The chosen time goes first, because the number of the
+/// remembered secrets is limited.
 fn learn(engine: &mut Engine, sources: &[Source], threads: usize) -> Result<()> {
     let mut all = Collector::default();
-    for source in sources {
-        let work = |block: &Block| {
+    let mut collect = |source: &Source, jobs: Jobs<'_>| {
+        let work = |job| {
             let mut found = Collector::default();
-            engine.learn(block, source.layout, &mut found);
+            engine.learn(&source.load(job)?, source.layout, &mut found);
             Ok(found)
         };
-        for_blocks(source, threads, work, |found| {
+        in_order(jobs, threads, work, |found| {
             all.merge(found);
             Ok(())
-        })?;
+        })
+    };
+    for source in sources {
+        collect(source, source.jobs()?)?;
+    }
+    for source in sources {
+        collect(source, Box::new(source.skipped_jobs()))?;
     }
     if all.is_full {
         warn_full(all.len());

@@ -1,23 +1,27 @@
 //! Choosing records by their fields and text.
 
 use clap::{Args, ValueEnum};
+use jiff::tz::TimeZone;
 use regex::bytes::Regex;
 
 use crate::entry::{Entry, Topic};
 use crate::error::{Error, Result};
 use crate::record::Layout;
-use crate::time;
+use crate::time::{self, Edge};
 
 /// Options that choose records.
 #[derive(Debug, Default, Args)]
 #[command(next_help_heading = "Відбір записів")]
 pub(crate) struct FilterOptions {
-    /// Від цього часу (UTC, як у лозі): "2026-12-22 16:05", "16:05" сьогодні або 15m, 2h, 3d тому
+    /// Від цього часу: "2026-12-22 16:05", "16:05" сьогодні або 15m, 2h, 3d тому; без --tz – в UTC
     #[arg(long, value_name = "ЧАС")]
     since: Option<String>,
     /// До цього часу включно; "2026-12-22" – до кінця дня
     #[arg(long, value_name = "ЧАС")]
     until: Option<String>,
+    /// Часова зона для --since і --until, наприклад Europe/Kyiv; типово UTC або tz з olc.toml
+    #[arg(long, value_name = "ЗОНА")]
+    tz: Option<String>,
     /// Цей рівень і серйозніші
     #[arg(long, value_enum, value_name = "РІВЕНЬ", ignore_case = true)]
     level: Option<Level>,
@@ -78,9 +82,9 @@ impl From<TopicName> for Topic {
 /// Decides which records are shown.
 #[derive(Debug, Default)]
 pub(crate) struct Filter {
-    /// Beginning of the date of the first record.
+    /// The earliest date of a record, in UTC.
     pub(crate) since: Option<String>,
-    /// Beginning of the date of the last record.
+    /// The latest date of a record, in UTC.
     pub(crate) until: Option<String>,
     level: Option<Level>,
     databases: Vec<String>,
@@ -91,23 +95,32 @@ pub(crate) struct Filter {
 }
 
 impl Filter {
-    /// Checks the options.
-    pub(crate) fn new(options: &FilterOptions) -> Result<Self> {
+    /// Checks the options. The time zone comes from the settings.
+    pub(crate) fn new(options: &FilterOptions, zone: Option<&TimeZone>) -> Result<Self> {
+        if options.tz.is_some() && options.since.is_none() && options.until.is_none() {
+            let text = "--tz пояснює час у --since і --until, а їх не вказано";
+            return Err(Error::Invalid(text.to_owned()));
+        }
+        let zone = match &options.tz {
+            Some(name) => time::zone(name)?,
+            None => zone.cloned().unwrap_or(TimeZone::UTC),
+        };
         let now = time::now();
-        let moment = |text: &Option<String>| {
-            match text {
-            None => Ok(None),
-            Some(text) => time::moment(text, now).map(Some).ok_or_else(|| {
+        let moment = |text: &Option<String>, edge| {
+            let Some(text) = text else {
+                return Ok(None);
+            };
+            let found = time::moment(text, now, &zone, edge);
+            found.map(Some).ok_or_else(|| {
                 Error::Invalid(format!(
                     "незрозумілий час \"{text}\"; приклади: \"2026-12-22 16:05\", 16:05, 15m, 2h, 3d"
                 ))
-            }),
-        }
+            })
         };
         let grep = options.grep.as_deref().map(Regex::new).transpose();
         Ok(Self {
-            since: moment(&options.since)?,
-            until: moment(&options.until)?,
+            since: moment(&options.since, Edge::First)?,
+            until: moment(&options.until, Edge::Last)?,
             level: options.level,
             databases: options.db.clone(),
             loggers: options.logger.clone(),
@@ -115,6 +128,16 @@ impl Filter {
             grep: grep.map_err(|error| Error::Invalid(error.to_string()))?,
             topics: options.only.iter().map(|&name| name.into()).collect(),
         })
+    }
+
+    /// Describes the chosen time the way the log shows it.
+    pub(crate) fn period(&self) -> Option<String> {
+        match (&self.since, &self.until) {
+            (None, None) => None,
+            (Some(since), None) => Some(format!("від {since}")),
+            (None, Some(until)) => Some(format!("до {until}")),
+            (Some(since), Some(until)) => Some(format!("{since} – {until}")),
+        }
     }
 
     /// Tells whether every record is accepted.
@@ -179,9 +202,9 @@ pub(crate) fn is_after(stamp: &str, since: Option<&str>) -> bool {
     since.is_none_or(|since| stamp >= since)
 }
 
-/// Tells whether the date is not later than the moment, to the precision of the moment.
+/// Tells whether the date is not later than the moment.
 pub(crate) fn is_before(stamp: &str, until: Option<&str>) -> bool {
-    until.is_none_or(|until| stamp.get(..until.len()).unwrap_or(stamp) <= until)
+    until.is_none_or(|until| stamp <= until)
 }
 
 /// Odoo has its own levels, for example `RUNBOT`: they are as important as `INFO`.
@@ -204,7 +227,7 @@ mod tests {
     fn accepts(change: impl FnOnce(&mut FilterOptions)) -> bool {
         let mut options = FilterOptions::default();
         change(&mut options);
-        let filter = Filter::new(&options).unwrap();
+        let filter = Filter::new(&options, None).unwrap();
         let record = RECORD.as_bytes();
         filter.accepts(record, Layout::detect(record)).unwrap()
     }
@@ -252,7 +275,12 @@ mod tests {
                 grep: grep.map(str::to_owned),
                 ..FilterOptions::default()
             };
-            assert!(Filter::new(&options).is_err());
+            assert!(Filter::new(&options, None).is_err());
         }
+        let options = FilterOptions {
+            tz: Some("Europe/Kyiv".to_owned()),
+            ..FilterOptions::default()
+        };
+        assert!(Filter::new(&options, None).is_err());
     }
 }

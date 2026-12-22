@@ -52,7 +52,8 @@ pub(crate) fn run(options: &Options) -> Result<()> {
         options.rules.config.as_deref(),
         options.rules.known_values.as_deref(),
     )?;
-    let filter = Filter::new(&options.filter)?;
+    let filter = Filter::new(&options.filter, settings.zone.as_ref())?;
+    let period = filter.period();
     let sources = open(&options.files, &options.read, &filter)?;
     let outputs = outputs(options)?;
     let key = key(options.key_file.as_deref())?;
@@ -60,6 +61,9 @@ pub(crate) fn run(options: &Options) -> Result<()> {
     let mut engine = settings.engine(mode, &key)?;
     engine.set_filter(filter);
     let threads = options.read.threads();
+    if let Some(period) = period {
+        eprintln!("Записи за час (UTC): {period}");
+    }
     if !options.one_pass {
         learn(&mut engine, &sources, threads)?;
     }

@@ -2,10 +2,17 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::bytes::Bytes;
+use jiff::Timestamp;
+use jiff::civil::DateTime;
+use jiff::tz::{TimeZone, TimeZoneDatabase};
 
-/// The date of a text record.
-const SHAPE: &[u8] = b"0000-00-00 00:00:00,000";
+use crate::bytes::Bytes;
+use crate::error::{Error, Result};
+
+/// The date of a text record with the first moment of a day.
+const FIRST: &str = "0000-00-00 00:00:00,000";
+/// The same with the last moment of a day.
+const LAST: &str = "0000-00-00 23:59:59,999";
 /// Lengths of the dates that the user may type: a day, an hour, a minute, a second and the rest.
 const LENGTHS: [usize; 5] = [10, 13, 16, 19, 23];
 
@@ -49,21 +56,55 @@ pub(crate) fn now() -> u64 {
     })
 }
 
-/// Reads a moment typed by the user and returns the beginning of the date in a record.
+/// Which end of the typed time is meant: `2026-12-22` is a whole day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Edge {
+    First,
+    Last,
+}
+
+/// Finds a time zone by its name, for example `Europe/Kyiv`.
+pub(crate) fn zone(name: &str) -> Result<TimeZone> {
+    // The list of the system may be old and lack a new name.
+    let found = TimeZone::get(name).or_else(|_| TimeZoneDatabase::bundled().get(name));
+    found.map_err(|_| {
+        Error::Invalid(format!(
+            "невідома часова зона \"{name}\"; приклади: Europe/Kyiv, Europe/Warsaw, UTC"
+        ))
+    })
+}
+
+/// Reads a moment typed by the user in this time zone and returns it as the date of a record.
 ///
 /// It may be a date with a time of any precision, a time of the current day, or `15m`, `2h`, `3d`
 /// before `now`.
-pub(crate) fn moment(text: &str, now: u64) -> Option<String> {
+pub(crate) fn moment(text: &str, now: u64, zone: &TimeZone, edge: Edge) -> Option<String> {
     let text = text.trim();
     if let Some(ago) = duration(text) {
         return Some(stamp(now.saturating_sub(ago)));
     }
     let mut date = text.replace('T', " ").replace('.', ",");
     if date.as_bytes().at(2) == b':' {
-        let today: String = stamp(now).chars().take(11).collect();
-        date.insert_str(0, &today);
+        let now = Timestamp::from_millisecond(i64::try_from(now).ok()?).ok()?;
+        date.insert_str(0, &format!("{} ", zone.to_datetime(now).date()));
     }
-    is_date(date.as_bytes()).then_some(date)
+    if !is_date(date.as_bytes()) {
+        return None;
+    }
+    let rest = match edge {
+        Edge::First => FIRST,
+        Edge::Last => LAST,
+    };
+    date.push_str(rest.get(date.len()..)?);
+    let local: DateTime = date.replace(',', ".").parse().ok()?;
+    // When the clocks go back, an hour repeats: the period takes in both.
+    let found = zone.to_ambiguous_timestamp(local);
+    let found = match edge {
+        Edge::First => found.earlier(),
+        Edge::Last => found.later(),
+    };
+    let millis = u64::try_from(found.ok()?.as_millisecond()).ok()?;
+    Some(stamp(millis))
 }
 
 fn duration(text: &str) -> Option<u64> {
@@ -78,25 +119,16 @@ fn duration(text: &str) -> Option<u64> {
     number.checked_mul(unit)
 }
 
+/// Checks the shape only: the calendar is checked when the date is converted.
 fn is_date(text: &[u8]) -> bool {
-    let has_shape = text.iter().zip(SHAPE).all(|(&byte, &sample)| {
+    let has_shape = text.iter().zip(FIRST.as_bytes()).all(|(&byte, &sample)| {
         if sample == b'0' {
             byte.is_ascii_digit()
         } else {
             byte == sample
         }
     });
-    let number = |start: usize| {
-        let part = std::str::from_utf8(text.cut(start, start + 2)).ok();
-        part.and_then(|part| part.parse::<u8>().ok()).unwrap_or(0)
-    };
-    LENGTHS.contains(&text.len())
-        && has_shape
-        && (1..=12).contains(&number(5))
-        && (1..=31).contains(&number(8))
-        && number(11) < 24
-        && number(14) < 60
-        && number(17) < 60
+    LENGTHS.contains(&text.len()) && has_shape
 }
 
 #[cfg(test)]
@@ -113,28 +145,103 @@ mod tests {
         assert_eq!(stamp_of_seconds(1_797_955_489.8), "2026-12-22 16:04:49,800");
     }
 
+    fn period(text: &str, zone: &TimeZone) -> (Option<String>, Option<String>) {
+        let find = |edge| moment(text, NOW, zone, edge);
+        (find(Edge::First), find(Edge::Last))
+    }
+
     #[test]
     fn moments_are_read() {
-        for (text, expected) in [
-            ("2026-12-22", "2026-12-22"),
-            ("2026-12-22 16:05", "2026-12-22 16:05"),
-            ("2026-12-22T16:05:01.250", "2026-12-22 16:05:01,250"),
-            ("09:30", "2026-12-22 09:30"),
-            ("15m", "2026-12-22 15:49:49,800"),
-            ("2d", "2026-12-20 16:04:49,800"),
+        for (text, first, last) in [
+            (
+                "2026-12-22",
+                "2026-12-22 00:00:00,000",
+                "2026-12-22 23:59:59,999",
+            ),
+            (
+                "2026-12-22 16:05",
+                "2026-12-22 16:05:00,000",
+                "2026-12-22 16:05:59,999",
+            ),
+            (
+                "2026-12-22T16:05:01.250",
+                "2026-12-22 16:05:01,250",
+                "2026-12-22 16:05:01,250",
+            ),
+            (
+                "09:30",
+                "2026-12-22 09:30:00,000",
+                "2026-12-22 09:30:59,999",
+            ),
+            ("15m", "2026-12-22 15:49:49,800", "2026-12-22 15:49:49,800"),
+            ("2d", "2026-12-20 16:04:49,800", "2026-12-20 16:04:49,800"),
         ] {
-            assert_eq!(moment(text, NOW).as_deref(), Some(expected));
+            let found = period(text, &TimeZone::UTC);
+            assert_eq!(found, (Some(first.to_owned()), Some(last.to_owned())));
         }
         for text in [
             "",
             "h",
             "yesterday",
             "2026-13-01",
+            "2026-02-30",
             "2026-12-22 25:00",
             "2026-12",
             "9:30",
         ] {
-            assert_eq!(moment(text, NOW), None, "{text}");
+            assert_eq!(period(text, &TimeZone::UTC), (None, None), "{text}");
         }
+    }
+
+    #[test]
+    fn local_time_is_converted() {
+        let kyiv = zone("Europe/Kyiv").unwrap();
+        for (text, first, last) in [
+            // Winter and summer time.
+            (
+                "2026-11-01",
+                "2026-10-31 22:00:00,000",
+                "2026-11-01 21:59:59,999",
+            ),
+            (
+                "2026-07-01",
+                "2026-06-30 21:00:00,000",
+                "2026-07-01 20:59:59,999",
+            ),
+            // Days of 25 and of 23 hours.
+            (
+                "2026-10-25",
+                "2026-10-24 21:00:00,000",
+                "2026-10-25 21:59:59,999",
+            ),
+            (
+                "2026-03-29",
+                "2026-03-28 22:00:00,000",
+                "2026-03-29 20:59:59,999",
+            ),
+            // This hour comes twice.
+            (
+                "2026-10-25 03",
+                "2026-10-25 00:00:00,000",
+                "2026-10-25 01:59:59,999",
+            ),
+            (
+                "09:30",
+                "2026-12-22 07:30:00,000",
+                "2026-12-22 07:30:59,999",
+            ),
+            ("15m", "2026-12-22 15:49:49,800", "2026-12-22 15:49:49,800"),
+        ] {
+            let found = period(text, &kyiv);
+            assert_eq!(
+                found,
+                (Some(first.to_owned()), Some(last.to_owned())),
+                "{text}"
+            );
+        }
+        // It is already the next day in Tokyo.
+        let first = moment("00:30", NOW, &zone("Asia/Tokyo").unwrap(), Edge::First);
+        assert_eq!(first.as_deref(), Some("2026-12-22 15:30:00,000"));
+        assert!(zone("Kyiv").is_err());
     }
 }

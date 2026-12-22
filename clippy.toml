@@ -1,0 +1,14 @@
+# Maximum number of lines in a function
+too-many-lines-threshold = 100
+# Maximum block nesting depth. The bodies of fn, impl and mod count as levels too,
+# so this leaves 4 levels in a free function and 3 in a method or a test
+excessive-nesting-threshold = 5
+cognitive-complexity-threshold = 15
+too-many-arguments-threshold = 5
+
+# Tests may panic
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-dbg-in-tests = true

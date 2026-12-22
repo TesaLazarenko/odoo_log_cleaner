@@ -1,0 +1,6 @@
+/target
+/.idea/
+*.log
+*.log.*
+# Sample logs for tests stay in the repository
+!/tests/fixtures/**

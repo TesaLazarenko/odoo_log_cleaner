@@ -6,24 +6,30 @@ mod common;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
-use common::{Folder, LOGS, read_sample, sample};
+use common::{LOGS, TestFolder, read_sample, sample};
 
 const RECORD: &str = "2026-12-22 16:05:02,100 27 INFO db odoo.x: password=hunter2\n";
 const MASKED: &str = "2026-12-22 16:05:02,100 27 INFO db odoo.x: password=*******\n";
 
-/// Mounts something and unmounts it in the end even if the test fails.
+fn has_fuse() -> bool {
+    let is_found = Path::new("/dev/fuse").exists();
+    if !is_found {
+        eprintln!("skipped: there is no /dev/fuse");
+    }
+    is_found
+}
+
 struct Mount<'a> {
-    folder: &'a Folder,
+    folder: &'a TestFolder,
 }
 
 impl<'a> Mount<'a> {
-    /// Returns `None` if this machine cannot mount.
-    fn new(folder: &'a Folder, arguments: &[&str]) -> Option<Self> {
-        if !Path::new("/dev/fuse").exists() {
-            eprintln!("skipped: there is no /dev/fuse");
+    fn new(folder: &'a TestFolder, arguments: &[&str]) -> Option<Self> {
+        if !has_fuse() {
             return None;
         }
         let output = folder.expect(0, &[&["mount"], arguments].concat());
@@ -33,7 +39,10 @@ impl<'a> Mount<'a> {
 
     fn unmount(self) {
         self.folder.expect(0, &["unmount", "view"]);
-        assert_eq!(fs::read_dir(self.folder.path("view")).unwrap().count(), 0);
+        assert_eq!(
+            fs::read_dir(self.folder.path_of("view")).unwrap().count(),
+            0
+        );
         std::mem::forget(self);
     }
 }
@@ -44,7 +53,6 @@ impl Drop for Mount<'_> {
     }
 }
 
-/// Waits until the file has this text.
 fn wait_for(path: &str, text: &str) {
     for _ in 0..500 {
         if fs::read_to_string(path).is_ok_and(|found| found == text) {
@@ -57,24 +65,23 @@ fn wait_for(path: &str, text: &str) {
 
 #[test]
 fn the_view_is_the_cleaned_log() {
-    let folder = Folder::new("mount-view");
+    let folder = TestFolder::new("mount-view");
     let logs = LOGS.map(sample);
     let mut arguments: Vec<&str> = logs.iter().map(String::as_str).collect();
     arguments.extend(["view", "--two-pass", "--key-file", "key"]);
     let Some(mount) = Mount::new(&folder, &arguments) else {
         return;
     };
-    assert_eq!(fs::read_dir(folder.path("view")).unwrap().count(), 3);
-    // The dictionary is made of all the logs together.
-    fs::create_dir_all(folder.path("all")).unwrap();
+    assert_eq!(fs::read_dir(folder.path_of("view")).unwrap().count(), 3);
+    fs::create_dir_all(folder.path_of("all")).unwrap();
     let names = logs.each_ref().map(String::as_str);
-    let options = ["--mode", "same-length", "--key-file", "key", "-o", "all"];
-    folder.expect(0, &[&["clean"], &names[..], &options].concat());
+    let clean_all_together = ["--mode", "same-length", "--key-file", "key", "-o", "all"];
+    folder.expect(0, &[&["clean"], &names[..], &clean_all_together].concat());
     for log in LOGS {
         let expected = folder.read(&format!("all/{log}"));
         assert_eq!(folder.read(&format!("view/{log}")), expected);
         assert_eq!(expected.len(), read_sample(log).len());
-        let mut file = File::open(folder.path(&format!("view/{log}"))).unwrap();
+        let mut file = File::open(folder.path_of(&format!("view/{log}"))).unwrap();
         for place in [expected.len() / 2, 10, expected.len() - 20] {
             let mut part = [0; 20];
             file.seek(SeekFrom::Start(place as u64)).unwrap();
@@ -87,17 +94,17 @@ fn the_view_is_the_cleaned_log() {
 
 #[test]
 fn a_live_log_grows_and_rotates() {
-    let folder = Folder::new("mount-live");
+    let folder = TestFolder::new("mount-live");
     let log = folder.write("odoo.log", RECORD);
     let Some(mount) = Mount::new(&folder, &["odoo.log", "view"]) else {
         return;
     };
-    let view = folder.path("view/odoo.log");
+    let view = folder.path_of("view/odoo.log");
     wait_for(&view, MASKED);
     let mut file = OpenOptions::new().append(true).open(&log).unwrap();
     file.write_all(RECORD.as_bytes()).unwrap();
     wait_for(&view, &MASKED.repeat(2));
-    fs::rename(&log, folder.path("odoo.log.1")).unwrap();
+    fs::rename(&log, folder.path_of("odoo.log.1")).unwrap();
     fs::write(&log, RECORD.repeat(3)).unwrap();
     wait_for(&view, &MASKED.repeat(3));
     mount.unmount();
@@ -105,32 +112,93 @@ fn a_live_log_grows_and_rotates() {
 
 #[test]
 fn the_view_cannot_be_changed() {
-    let folder = Folder::new("mount-locked");
+    let folder = TestFolder::new("mount-locked");
     folder.write("odoo.log", RECORD);
     let Some(mount) = Mount::new(&folder, &["odoo.log", "view"]) else {
         return;
     };
-    let view = folder.path("view/odoo.log");
+    let view = folder.path_of("view/odoo.log");
     assert!(OpenOptions::new().write(true).open(&view).is_err());
     assert!(fs::remove_file(&view).is_err());
-    assert!(fs::write(folder.path("view/new"), "text").is_err());
-    // The place is taken, and an opened file keeps it.
+    assert!(fs::write(folder.path_of("view/new"), "text").is_err());
+    mount.unmount();
+}
+
+#[test]
+fn a_folder_cannot_be_mounted_twice() {
+    let folder = TestFolder::new("mount-twice");
+    folder.write("odoo.log", RECORD);
+    let Some(mount) = Mount::new(&folder, &["odoo.log", "view"]) else {
+        return;
+    };
     folder.expect(2, &["mount", "odoo.log", "view"]);
-    let file = File::open(&view).unwrap();
+    mount.unmount();
+}
+
+#[test]
+fn an_opened_file_prevents_unmounting() {
+    let folder = TestFolder::new("mount-busy");
+    folder.write("odoo.log", RECORD);
+    let Some(mount) = Mount::new(&folder, &["odoo.log", "view"]) else {
+        return;
+    };
+    let file = File::open(folder.path_of("view/odoo.log")).unwrap();
     folder.expect(2, &["unmount", "view"]);
     drop(file);
     mount.unmount();
 }
 
 #[test]
-fn refusals_are_explained() {
-    let folder = Folder::new("mount-refusals");
+fn a_signal_unmounts_the_folder() {
+    if !has_fuse() {
+        return;
+    }
+    let folder = TestFolder::new("mount-signal");
     folder.write("odoo.log", RECORD);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_olc"))
+        .args(["mount", "--foreground", "odoo.log", "view"])
+        .current_dir(&folder.path)
+        .spawn()
+        .unwrap();
+    let mount = Mount { folder: &folder };
+    wait_for(&folder.path_of("view/odoo.log"), MASKED);
+    let id = child.id().to_string();
+    let result = Command::new("kill").args(["-TERM", &id]).status();
+    assert!(result.unwrap().success());
+    child.wait().unwrap();
+    assert_eq!(fs::read_dir(folder.path_of("view")).unwrap().count(), 0);
+    std::mem::forget(mount);
+}
+
+#[test]
+fn unmount_refuses_a_folder_without_a_log() {
+    let folder = TestFolder::new("unmount-refusal");
     let output = folder.run(&["unmount", "."], "");
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("olc mount"));
-    // The directory is not empty.
+}
+
+#[test]
+fn mount_refuses_a_folder_with_files() {
+    if !has_fuse() {
+        return;
+    }
+    let folder = TestFolder::new("mount-refusal");
+    folder.write("odoo.log", RECORD);
     let output = folder.run(&["mount", "odoo.log", "."], "");
     assert_eq!(output.status.code(), Some(2));
-    assert!(!output.stderr.is_empty() && !output.stderr.contains(&0));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("не порожня"));
+    assert!(!output.stderr.contains(&0));
+}
+
+#[test]
+fn mount_without_fuse_says_so() {
+    if Path::new("/dev/fuse").exists() {
+        return;
+    }
+    let folder = TestFolder::new("mount-without-fuse");
+    folder.write("odoo.log", RECORD);
+    let output = folder.run(&["mount", "odoo.log", "view"], "");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("/dev/fuse"));
 }

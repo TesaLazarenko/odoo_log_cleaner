@@ -7,33 +7,23 @@ use crate::bytes::{Bytes, is_word, starts_word};
 use crate::detect::{Method, Rule, Span, classify};
 use crate::kind::Kind;
 
-/// Shortest value that is looked for everywhere.
 const SHORTEST: usize = 8;
-/// Longest value that is remembered.
 const LONGEST: usize = 4096;
-/// Most values that are remembered.
 const CAPACITY: usize = 1_000_000;
 
-/// Values with their kinds.
-pub(crate) type Values = HashMap<Box<[u8]>, Kind>;
-
-/// Collects the values.
 #[derive(Default)]
 pub(crate) struct Collector {
-    values: Values,
-    /// Some values did not fit.
+    values: HashMap<Box<[u8]>, Kind>,
     pub(crate) is_full: bool,
 }
 
 impl Collector {
-    /// Remembers the value if it can be looked for without harming ordinary words.
-    ///
-    /// Returns whether it is new.
+    /// Remembers the value unless it is an ordinary word or has an unsuitable length; returns
+    /// whether it is new.
     pub(crate) fn add(&mut self, value: &[u8], kind: Kind) -> bool {
         is_searchable(value, kind) && self.insert(value.into(), kind)
     }
 
-    /// Adds the values of another collector.
     pub(crate) fn merge(&mut self, other: Self) {
         self.is_full |= other.is_full;
         for (value, kind) in other.values {
@@ -53,7 +43,6 @@ impl Collector {
         !self.is_full
     }
 
-    /// Number of values.
     pub(crate) fn len(&self) -> usize {
         self.values.len()
     }
@@ -66,69 +55,61 @@ fn is_searchable(value: &[u8], kind: Kind) -> bool {
     let is_plain_word = value
         .iter()
         .all(|&byte| byte.is_ascii_alphabetic() || byte == b'_');
+    let is_field_name = || is_plain_word && classify(value).is_some();
     match kind {
-        // "password", "access_token": names of fields, not secrets.
-        Kind::Password | Kind::Token => !is_plain_word || classify(value).is_none(),
+        Kind::Password | Kind::Token => !is_field_name(),
         Kind::Login | Kind::Name | Kind::Address => !is_plain_word,
         _ => true,
     }
 }
 
-/// Looks for the collected values in a text.
 #[derive(Default)]
 pub(crate) struct Known {
     collector: Collector,
-    /// Lengths of the values that start with these eight bytes, the longest first.
-    lengths: HashMap<u64, Vec<usize>>,
-    /// Bits set for the beginnings of the values: most of the text is rejected by them.
-    filter: Vec<u64>,
+    lengths_by_beginning: HashMap<u64, Vec<usize>>,
+    seen_beginnings: Vec<u64>,
 }
 
 impl Known {
-    /// Prepares the search.
     pub(crate) fn new(collector: Collector) -> Self {
-        let mut lengths = HashMap::new();
+        let mut lengths_by_beginning = HashMap::new();
         for value in collector.values.keys() {
-            index(&mut lengths, value);
+            index(&mut lengths_by_beginning, value);
         }
-        let filter = filter(&lengths, lengths.len() / 2);
+        let size = lengths_by_beginning.len() / 2;
         Self {
+            seen_beginnings: beginnings_filter(&lengths_by_beginning, size),
+            lengths_by_beginning,
             collector,
-            lengths,
-            filter,
         }
     }
 
-    /// Adds a value; returns whether it is new.
     pub(crate) fn add(&mut self, value: &[u8], kind: Kind) -> bool {
         if !self.collector.add(value, kind) {
             return false;
         }
-        index(&mut self.lengths, value);
-        if self.lengths.len() > self.filter.len() {
-            self.filter = filter(&self.lengths, self.lengths.len() * 2);
+        index(&mut self.lengths_by_beginning, value);
+        let count = self.lengths_by_beginning.len();
+        if count > self.seen_beginnings.len() {
+            self.seen_beginnings = beginnings_filter(&self.lengths_by_beginning, count * 2);
         } else {
-            mark(&mut self.filter, beginning(value, 0));
+            mark(&mut self.seen_beginnings, beginning_of(value));
         }
         true
     }
 
-    /// Number of values.
     pub(crate) fn len(&self) -> usize {
         self.collector.len()
     }
 
-    /// Tells whether some values did not fit.
     pub(crate) fn is_full(&self) -> bool {
         self.collector.is_full
     }
 
-    /// Returns the kind of a value.
     pub(crate) fn kind(&self, value: &[u8]) -> Option<Kind> {
         self.collector.values.get(value).copied()
     }
 
-    /// Finds known values between the spans that are already found and adds them.
     pub(crate) fn extend(&self, text: &[u8], spans: &mut Vec<Span>) {
         if self.collector.values.is_empty() {
             return;
@@ -156,69 +137,80 @@ impl Known {
             let Ok(window) = <[u8; SHORTEST]>::try_from(window) else {
                 continue;
             };
-            let start = u64::from_le_bytes(window);
-            let (word, bit) = place(start, self.filter.len());
-            if self.filter.get(word).is_none_or(|word| word & bit == 0) || index < skip_to {
+            let beginning = u64::from_le_bytes(window);
+            let (word, bit) = filter_bit(beginning, self.seen_beginnings.len());
+            if self
+                .seen_beginnings
+                .get(word)
+                .is_none_or(|word| word & bit == 0)
+                || index < skip_to
+            {
                 continue;
             }
             let at = gap.start + index;
-            if let Some((length, kind)) = self.longest(text, at, gap.end, start) {
+            if let Some((length, kind)) = self.longest(text, at, gap.end, beginning) {
                 found.push(Span {
                     range: at..at + length,
                     kind,
                     rule: Rule::new(Method::Known, "seen-elsewhere"),
-                    plain: false,
+                    is_unlabelled: false,
                 });
                 skip_to = index + length;
             }
         }
     }
 
-    /// Returns the longest known value at `at` that ends before `limit`.
-    fn longest(&self, text: &[u8], at: usize, limit: usize, start: u64) -> Option<(usize, Kind)> {
-        self.lengths.get(&start)?.iter().find_map(|&length| {
-            let end = at + length;
-            let kind = self.kind(text.cut(at, end)).filter(|_| end <= limit)?;
-            let needs_borders = matches!(kind, Kind::Login | Kind::Name | Kind::Address | Kind::Ip);
-            let has_borders = starts_word(text, at) && !is_word(text.at(end));
-            (!needs_borders || has_borders).then_some((length, kind))
-        })
+    fn longest(
+        &self,
+        text: &[u8],
+        at: usize,
+        limit: usize,
+        beginning: u64,
+    ) -> Option<(usize, Kind)> {
+        self.lengths_by_beginning
+            .get(&beginning)?
+            .iter()
+            .find_map(|&length| {
+                let end = at + length;
+                let kind = self.kind(text.cut(at, end)).filter(|_| end <= limit)?;
+                let needs_borders =
+                    matches!(kind, Kind::Login | Kind::Name | Kind::Address | Kind::Ip);
+                let has_borders = starts_word(text, at) && !is_word(text.at(end));
+                (!needs_borders || has_borders).then_some((length, kind))
+            })
     }
 }
 
-/// Remembers the length of a value under its beginning.
 fn index(lengths: &mut HashMap<u64, Vec<usize>>, value: &[u8]) {
-    let entry = lengths.entry(beginning(value, 0)).or_default();
+    let entry = lengths.entry(beginning_of(value)).or_default();
     if let Err(place) = entry.binary_search_by(|length| value.len().cmp(length)) {
         entry.insert(place, value.len());
     }
 }
 
-/// Builds a filter of at least `size` words for the beginnings.
-fn filter(lengths: &HashMap<u64, Vec<usize>>, size: usize) -> Vec<u64> {
+fn beginnings_filter(lengths: &HashMap<u64, Vec<usize>>, size: usize) -> Vec<u64> {
     let mut filter = vec![0; size.next_power_of_two().max(1024)];
-    for &start in lengths.keys() {
-        mark(&mut filter, start);
+    for &beginning in lengths.keys() {
+        mark(&mut filter, beginning);
     }
     filter
 }
 
-/// Sets the bit of a beginning.
-fn mark(filter: &mut [u64], start: u64) {
-    let (word, bit) = place(start, filter.len());
+fn mark(filter: &mut [u64], beginning: u64) {
+    let (word, bit) = filter_bit(beginning, filter.len());
     if let Some(word) = filter.get_mut(word) {
         *word |= bit;
     }
 }
 
-fn beginning(value: &[u8], at: usize) -> u64 {
-    <[u8; SHORTEST]>::try_from(value.cut(at, at + SHORTEST)).map_or(0, u64::from_le_bytes)
+fn beginning_of(value: &[u8]) -> u64 {
+    let first = value.first_chunk::<SHORTEST>();
+    first.map_or(0, |bytes| u64::from_le_bytes(*bytes))
 }
 
-/// Returns the word of the filter and the bit in it for eight bytes of text.
 #[inline]
-fn place(start: u64, size: usize) -> (usize, u64) {
-    let hash = start.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+fn filter_bit(beginning: u64, size: usize) -> (usize, u64) {
+    let hash = beginning.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let hash = hash ^ (hash >> 29);
     let word = usize::try_from(hash >> 6).unwrap_or(usize::MAX) & (size - 1);
     (word, 1 << (hash & 63))
@@ -285,9 +277,47 @@ mod tests {
     #[test]
     fn ordinary_words_are_not_remembered() {
         let mut collector = Collector::default();
-        collector.add(b"short", Kind::Password);
-        collector.add(b"password", Kind::Password);
-        collector.add(b"Administrator", Kind::Name);
-        assert_eq!(collector.len(), 0);
+        assert!(!collector.add(b"password", Kind::Password));
+        assert!(!collector.add(b"access_token", Kind::Password));
+        assert!(!collector.add(b"Administrator", Kind::Name));
+        assert!(collector.add(b"correcthorse", Kind::Password));
+    }
+
+    #[test]
+    fn only_values_of_a_searchable_length_are_remembered() {
+        let value = |length: usize| "7".repeat(length).into_bytes();
+        let mut collector = Collector::default();
+        assert!(!collector.add(&value(SHORTEST - 1), Kind::Token));
+        assert!(!collector.add(&value(LONGEST + 1), Kind::Token));
+        for length in [SHORTEST, LONGEST] {
+            let value = value(length);
+            let known = known(&[(&value, Kind::Token)]);
+            assert_eq!(find(&known, &value), [(value.clone(), Kind::Token)]);
+        }
+    }
+
+    #[test]
+    fn found_spans_are_not_searched_again() {
+        let known = known(&[(b"abcdefgh", Kind::Token)]);
+        let second = Span {
+            range: 9..17,
+            kind: Kind::Session,
+            rule: Rule::new(Method::Field, "session"),
+            is_unlabelled: false,
+        };
+        let mut spans = vec![second.clone()];
+        known.extend(b"abcdefgh abcdefgh", &mut spans);
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].range, 0..8);
+        assert_eq!(spans[1], second);
+    }
+
+    #[test]
+    fn the_more_dangerous_kind_of_a_value_wins() {
+        let (login, password) = (Kind::Login, Kind::Password);
+        for kinds in [[login, password], [password, login]] {
+            let known = known(&kinds.map(|kind| (&b"value-01"[..], kind)));
+            assert_eq!(known.kind(b"value-01"), Some(password));
+        }
     }
 }

@@ -3,45 +3,32 @@
 use crate::bytes::Bytes;
 use crate::kind::Kind;
 
-/// What the value of a named field is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Field {
-    /// A password.
     Password,
-    /// A token, a key, a secret or a signature.
     Token,
-    /// A session identifier.
     Session,
-    /// A `Cookie` or `Set-Cookie` header.
     Cookie,
-    /// An `Authorization` header.
     Authorization,
-    /// A card number or code.
     Card,
-    /// A bank account.
     Iban,
-    /// A phone number.
     Phone,
-    /// A login.
     Login,
-    /// An email address. The address is found by its shape, the field only tells that the
-    /// neighbouring fields describe a person.
     Email,
-    /// The name of a person.
     Name,
-    /// A postal address.
     Address,
-    /// A name that belongs to a person only when the neighbouring fields say so.
-    WeakName,
-    /// A part of an address, with the same reservation.
-    WeakAddress,
-    /// An `OAuth` code, or just some code.
+    NameNearPerson,
+    AddressNearPerson,
     Code,
-    /// A field from the settings.
     Custom(Kind),
 }
 
-/// Fragments that every known field name contains; the search for fields starts from them.
+impl Field {
+    pub(super) fn is_contact(self) -> bool {
+        matches!(self, Self::Email | Self::Phone | Self::Login)
+    }
+}
+
 pub(crate) const STEMS: [&str; 40] = [
     "pass",
     "pwd",
@@ -85,19 +72,17 @@ pub(crate) const STEMS: [&str; 40] = [
     "holder",
 ];
 
-/// Longest field name that is examined; only the end of a longer one matters.
-const LIMIT: usize = 48;
+const EXAMINED_TAIL: usize = 48;
 
-/// Tells what the field holds, or `None` when its name says nothing.
 pub(crate) fn classify(name: &[u8]) -> Option<Field> {
-    let mut buffer = [0; LIMIT * 2];
+    let mut buffer = [0; EXAMINED_TAIL * 2];
     let name = normalize(name, &mut buffer);
     exact(name).or_else(|| by_words(name))
 }
 
 /// Brings `apiKey`, `X-Api-Key` and `api_key1` to `api_key`.
-fn normalize<'a>(name: &[u8], buffer: &'a mut [u8; LIMIT * 2]) -> &'a [u8] {
-    let name = name.tail(name.len().saturating_sub(LIMIT));
+fn normalize<'a>(name: &[u8], buffer: &'a mut [u8; EXAMINED_TAIL * 2]) -> &'a [u8] {
+    let name = name.tail(name.len().saturating_sub(EXAMINED_TAIL));
     let mut length = 0;
     let mut previous = 0_u8;
     let mut push = |byte: u8| {
@@ -196,12 +181,12 @@ fn person(name: &[u8]) -> Option<Field> {
         | b"payer_name"
         | b"billing_name"
         | b"shipping_name" => Field::Name,
-        b"name" | b"display_name" | b"complete_name" => Field::WeakName,
+        b"name" | b"display_name" | b"complete_name" => Field::NameNearPerson,
         b"street" | b"street_name" | b"address_line" | b"street_address" | b"address_street"
         | b"private_street" | b"home_address" | b"billing_address" | b"shipping_address"
         | b"delivery_address" => Field::Address,
         b"address" | b"city" | b"zip" | b"zipcode" | b"zip_code" | b"postcode" | b"postal_code" => {
-            Field::WeakAddress
+            Field::AddressNearPerson
         }
         _ => return None,
     };
@@ -324,19 +309,50 @@ mod tests {
     }
 
     #[test]
+    fn only_the_end_of_a_long_name_matters() {
+        let long = "x".repeat(100) + "_password";
+        assert_eq!(classify(long.as_bytes()), Some(Field::Password));
+        let growing = "aB".repeat(EXAMINED_TAIL / 2) + "_token";
+        assert_eq!(classify(growing.as_bytes()), Some(Field::Token));
+    }
+
+    #[test]
     fn every_known_name_has_a_stem() {
-        let stem = |name: &str| STEMS.iter().any(|stem| name.contains(stem));
-        for name in [
-            "pwd",
-            "jwt",
-            "pan",
-            "sid",
-            "acc_number",
-            "zipcode",
-            "surname",
-            "cardholder",
-        ] {
-            assert!(stem(name), "{name}");
+        const NAMES: &str = "cookie set_cookie http_cookie authorization proxy_authorization \
+            http_authorization session_id sessionid session session_key session_token sid \
+            session_identifier phpsessid jsessionid card card_number cardnumber card_no cardno \
+            card_num pan card_pan card_code cvv cvc card_cvv card_cvc cc_number ccnumber \
+            credit_card credit_card_number iban acc_number account_number sanitized_acc_number \
+            bank_account sanitized_account_number bank_account_number account_no login username \
+            user_name user_login login_name code auth_code authorization_code \
+            first_name firstname last_name lastname middle_name surname full_name fullname \
+            partner_name contact_name customer_name employee_name card_holder cardholder \
+            cardholder_name card_name card_holder_name holder_name acc_holder_name account_holder \
+            account_holder_name recipient_name sender_name buyer_name payer_name billing_name \
+            shipping_name name display_name complete_name street street_name address_line \
+            street_address address_street private_street home_address billing_address \
+            shipping_address delivery_address address city zip zipcode zip_code postcode \
+            postal_code password passwd passphrase pwd pass password_hash api_key jwt otp totp \
+            csrf hmac signature phone mobile telephone fax msisdn phone_number phone_sanitized \
+            email mail token secret apikey";
+        let camel = |name: &str| {
+            let mut words = name.split('_');
+            let mut joined = words.next().unwrap().to_owned();
+            for word in words {
+                joined += &word[..1].to_ascii_uppercase();
+                joined += &word[1..];
+            }
+            joined
+        };
+        for name in NAMES.split_whitespace() {
+            for spelling in [name.to_owned(), camel(name)] {
+                assert!(classify(spelling.as_bytes()).is_some(), "{spelling}");
+                let lowercase = spelling.to_ascii_lowercase();
+                assert!(
+                    STEMS.iter().any(|stem| lowercase.contains(stem)),
+                    "{spelling}"
+                );
+            }
         }
     }
 }

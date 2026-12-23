@@ -6,12 +6,11 @@ use std::path::PathBuf;
 use clap::Args;
 
 use crate::config::Settings;
-use crate::detect::is_email;
+use crate::detect::login_kind;
 use crate::error::{Error, Result};
 use crate::kind::Kind;
 use crate::mask::{Key, Masker, Mode};
 
-/// Options of the command.
 #[derive(Debug, Args)]
 pub(crate) struct Options {
     /// Тип значення: email, phone, login, name, address, token, session, iban, ip
@@ -25,7 +24,6 @@ pub(crate) struct Options {
     config: Option<PathBuf>,
 }
 
-/// Runs the command.
 pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
     let settings = Settings::load(options.config.as_deref(), None)?;
     let kind = settings.names.find(&options.kind).ok_or_else(|| {
@@ -52,9 +50,11 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
         let line = line.map_err(Error::file("прочитати", "стандартний ввід".as_ref()))?;
         let value = line.trim();
         if !value.is_empty() {
-            // The cleaner treats such logins as email addresses too.
-            let is_address = kind == Kind::Login && is_email(value.as_bytes());
-            let kind = if is_address { Kind::Email } else { kind };
+            let kind = if kind == Kind::Login {
+                login_kind(value.as_bytes())
+            } else {
+                kind
+            };
             output.write_all(&masker.mask(kind, value.as_bytes(), false))?;
             writeln!(output)?;
         }

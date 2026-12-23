@@ -1,35 +1,33 @@
 //! What Docker and journald write around every line of a log.
 
-use crate::bytes::{Bytes, is_token};
+use crate::bytes::{Bytes, has_shape, is_token};
 
-/// Beginning of a line in a file of the `json-file` driver of Docker.
+pub(crate) const PREFIX_LIMIT: usize = 512;
 const DOCKER_JSON: &[u8] = b"{\"log\":\"";
 
-/// The kind of prefix, the same for all lines of a log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Prefix {
-    /// The lines are as Odoo wrote them.
     None,
-    /// `odoo-1  | `, with or without the time: `docker compose logs`.
-    Service,
-    /// `2026-12-22T16:05:02.123456789Z `: `docker logs -t`, or `… stdout F ` of Kubernetes.
+    Compose,
     Time,
-    /// `Dec 22 16:05:02 host odoo[27]: `: `journalctl` and `syslog`.
     Journal,
-    /// `{"log":"…\n","stream":"stderr","time":"…"}`: files in `/var/lib/docker/containers`.
     DockerJson,
 }
 
 impl Prefix {
-    /// All kinds except [`Prefix::None`].
-    pub(crate) const ALL: [Self; 4] = [Self::Service, Self::Time, Self::Journal, Self::DockerJson];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::None,
+        Self::Compose,
+        Self::Time,
+        Self::Journal,
+        Self::DockerJson,
+    ];
 
-    /// Returns the length of the prefix of `line`, or 0 if it has none.
     pub(crate) fn length(self, line: &[u8]) -> usize {
-        let line = line.cut(0, 512);
+        let line = line.cut(0, PREFIX_LIMIT);
         let found = match self {
             Self::None => None,
-            Self::Service => service(line).map(|next| moment(line, next).unwrap_or(next)),
+            Self::Compose => compose(line).map(|next| moment(line, next).unwrap_or(next)),
             Self::Time => moment(line, 0),
             Self::Journal => journal(line),
             Self::DockerJson => line.starts_with(DOCKER_JSON).then_some(DOCKER_JSON.len()),
@@ -37,11 +35,10 @@ impl Prefix {
         found.unwrap_or(0)
     }
 
-    /// Name for reports.
     pub(crate) fn title(self) -> Option<&'static str> {
         match self {
             Self::None => None,
-            Self::Service => Some("вивід docker compose"),
+            Self::Compose => Some("вивід docker compose"),
             Self::Time => Some("вивід Docker із часом"),
             Self::Journal => Some("вивід journald"),
             Self::DockerJson => Some("файл Docker json-file"),
@@ -50,8 +47,6 @@ impl Prefix {
 }
 
 /// Returns the length of `","stream":"stderr","time":"…"}` and the line break after it.
-///
-/// Anything unusual there stays a part of the text, so that it is searched too.
 pub(crate) fn docker_json_end(text: &[u8]) -> Option<usize> {
     let known: [&[u8]; 2] = [
         b"\",\"stream\":\"stderr\",\"time\":\"",
@@ -66,7 +61,7 @@ pub(crate) fn docker_json_end(text: &[u8]) -> Option<usize> {
 }
 
 /// `odoo-1  | `; the name may be coloured.
-fn service(line: &[u8]) -> Option<usize> {
+fn compose(line: &[u8]) -> Option<usize> {
     let start = skip_colours(line, 0);
     let end = line.skip(start, |byte| is_token(byte) || byte == b'.');
     let bar = line.skip(end, |byte| byte == b' ');
@@ -77,7 +72,7 @@ fn service(line: &[u8]) -> Option<usize> {
     Some(skip_colours(line, next))
 }
 
-/// `2026-12-22T16:05:02.123456789Z `, maybe with `stdout F ` after it.
+/// `2026-12-22T16:05:02.123456789Z `, maybe with the `stdout F ` of Kubernetes after it.
 fn moment(line: &[u8], start: usize) -> Option<usize> {
     let next = iso_time(line, start)?;
     let streams: [&[u8]; 4] = [b"stdout F ", b"stderr F ", b"stdout P ", b"stderr P "];
@@ -114,9 +109,12 @@ fn iso_time(line: &[u8], start: usize) -> Option<usize> {
 /// Returns the offset after `Dec 22 16:05:02 `.
 fn short_time(line: &[u8]) -> Option<usize> {
     let has_month = line.cut(0, 3).iter().all(u8::is_ascii_alphabetic);
-    // The day may be padded with a space.
-    let day = if line.at(4) == b' ' { 5 } else { 4 };
-    let time = shape(line, day, if day == 5 { b"0 " } else { b"00 " })?;
+    let is_padded = line.at(4) == b' ';
+    let time = if is_padded {
+        shape(line, 5, b"0 ")
+    } else {
+        shape(line, 4, b"00 ")
+    }?;
     let next = fraction(line, shape(line, time, b"00:00:00")?);
     (has_month && line.at(3) == b' ' && line.at(next) == b' ').then_some(next + 1)
 }
@@ -129,21 +127,12 @@ fn fraction(line: &[u8], start: usize) -> usize {
     }
 }
 
-/// Compares the text with a sample where `0` stands for any digit; returns the offset after it.
+/// Returns the offset after the text that looks like the sample.
 fn shape(line: &[u8], start: usize, sample: &[u8]) -> Option<usize> {
     let end = start + sample.len();
-    let part = line.get(start..end)?;
-    let is_same = |(&byte, &sample): (&u8, &u8)| {
-        if sample == b'0' {
-            byte.is_ascii_digit()
-        } else {
-            byte == sample
-        }
-    };
-    part.iter().zip(sample).all(is_same).then_some(end)
+    has_shape(line.get(start..end)?, sample).then_some(end)
 }
 
-/// Skips the codes of terminal colours.
 pub(crate) fn skip_colours(line: &[u8], mut index: usize) -> usize {
     while line.at(index) == 0x1b && line.at(index + 1) == b'[' {
         index = line.skip(index + 2, |byte| byte.is_ascii_digit() || byte == b';') + 1;
@@ -158,10 +147,10 @@ mod tests {
     #[test]
     fn prefixes_are_measured() {
         for (prefix, line) in [
-            (Prefix::Service, "odoo-1  | #"),
-            (Prefix::Service, "\x1b[36modoo_web.1 | \x1b[0m#"),
+            (Prefix::Compose, "odoo-1  | #"),
+            (Prefix::Compose, "\x1b[36modoo_web.1 | \x1b[0m#"),
             (
-                Prefix::Service,
+                Prefix::Compose,
                 "odoo-1  | 2026-12-22T16:05:02.123456789Z #",
             ),
             (Prefix::Time, "2026-12-22T16:05:02.123456789Z #"),
@@ -201,7 +190,7 @@ mod tests {
     }
 
     #[test]
-    fn end_of_a_docker_line_is_strict() {
+    fn unusual_ends_of_docker_lines_stay_in_the_text() {
         let end = b"\",\"stream\":\"stderr\",\"time\":\"2026-12-22T16:05:02.1Z\"}\nnext";
         assert_eq!(docker_json_end(end), Some(end.len() - 4));
         assert_eq!(

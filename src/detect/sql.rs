@@ -11,14 +11,8 @@ use super::values;
 use super::{Page, Span};
 use crate::bytes::{Bytes, is_blank, is_word};
 
-/// Longest description of a repeated key: `PostgreSQL` does not index longer values.
-const KEY_LIMIT: usize = 8192;
-
-/// Most brackets inside one another in a value.
-const DEPTH_LIMIT: usize = 64;
-
-/// One value of a row; `None` in place of a string is a number, `NULL` or an expression.
-type Item = Option<Range<usize>>;
+const UNIQUE_KEY_LIMIT: usize = 8192;
+const EXPRESSION_DEPTH_LIMIT: usize = 64;
 
 fn is_space(byte: u8) -> bool {
     is_blank(byte) || byte == b'\n'
@@ -43,34 +37,34 @@ fn columns(text: &[u8], start: usize) -> Option<(Vec<Range<usize>>, usize)> {
     (text.at(next) == b')').then_some((names, next + 1))
 }
 
-/// Reads one row of values; returns them and the offset after the closing bracket.
-fn row(text: &[u8], start: usize) -> Option<(Vec<Item>, usize)> {
+/// Reads `(value, ...)`; returns the strings, `None` for other values, and the offset after the
+/// bracket.
+fn row(text: &[u8], start: usize) -> Option<(Vec<Option<Range<usize>>>, usize)> {
     if text.at(start) != b'(' {
         return None;
     }
-    let mut items = Vec::new();
+    let mut strings = Vec::new();
     let mut next = start + 1;
     loop {
         next = text.skip(next, is_space);
         let string = values::string(text, next);
-        items.push(string.map(values::Quoted::range));
+        strings.push(string.map(values::Quoted::range));
         next = skip_item(text, string.map_or(next, |item| item.after));
         match text.at(next) {
             b',' => next += 1,
-            b')' => return Some((items, next + 1)),
+            b')' => return Some((strings, next + 1)),
             _ => return None,
         }
     }
 }
 
-/// Skips the rest of a value: a type cast, a number or an expression with brackets.
+/// Skips the rest of a value: a cast, a number or an expression; a very deep one is not SQL.
 fn skip_item(text: &[u8], start: usize) -> usize {
     let mut next = start;
     let mut depth = 0_usize;
     while next < text.len() {
         match text.at(next) {
-            // Real expressions are not so deep: this is not SQL.
-            b'(' | b'[' if depth == DEPTH_LIMIT => return text.len(),
+            b'(' | b'[' if depth == EXPRESSION_DEPTH_LIMIT => return text.len(),
             b'(' | b'[' => depth += 1,
             b',' | b')' if depth == 0 => break,
             b')' | b']' => depth = depth.saturating_sub(1),
@@ -132,19 +126,22 @@ fn rows(page: &mut Page<'_>, names: &[Range<usize>], start: usize, is_person: bo
         .iter()
         .map(|name| classify(page.slice(name)))
         .collect();
-    let is_parameters = names
-        .iter()
-        .map(|name| page.slice(name))
-        .any(|name| name == b"key");
+    let column = |wanted: &[u8]| {
+        let is_wanted = |name: &Range<usize>| text.cut(name.start, name.end) == wanted;
+        names.iter().position(is_wanted)
+    };
+    let parameter = column(b"key").zip(column(b"value"));
     let mut next = start;
-    while let Some((items, after)) = row(text, next) {
-        for (field, item) in fields.iter().zip(&items) {
-            if let (Some(field), Some(range)) = (field, item) {
+    while let Some((strings, after)) = row(text, next) {
+        for (field, string) in fields.iter().zip(&strings) {
+            if let (Some(field), Some(range)) = (field, string) {
                 cell(page, *field, range.clone(), is_person);
             }
         }
-        if is_parameters {
-            system_parameter(page, names, &items);
+        if let Some((key, secret)) = parameter
+            && let (Some(Some(key)), Some(Some(secret))) = (strings.get(key), strings.get(secret))
+        {
+            system_parameter(page, key, secret.clone());
         }
         next = text.skip(after, is_space);
         if text.at(next) != b',' {
@@ -154,26 +151,19 @@ fn rows(page: &mut Page<'_>, names: &[Range<usize>], start: usize, is_person: bo
     }
 }
 
-/// Records one value; names and cities matter only in the tables about people.
 fn cell(page: &mut Page<'_>, field: Field, range: Range<usize>, is_person: bool) {
-    let weak = page.weak.len();
+    let before = page.spans_if_person.len();
     value(page, field, range);
-    let found: Vec<Span> = page.weak.split_off(weak);
+    let found: Vec<Span> = page.spans_if_person.split_off(before);
     if is_person {
         page.spans.extend(found);
     }
 }
 
 /// A row of `ir_config_parameter`: the name of the parameter tells whether its value is secret.
-fn system_parameter(page: &mut Page<'_>, names: &[Range<usize>], items: &[Item]) {
-    let item = |wanted: &[u8]| {
-        let index = names.iter().position(|name| page.slice(name) == wanted)?;
-        items.get(index).cloned().flatten()
-    };
-    if let (Some(key), Some(range)) = (item(b"key"), item(b"value"))
-        && let Some(field) = parameter_field(page.slice(&key))
-    {
-        value(page, field, range);
+fn system_parameter(page: &mut Page<'_>, key: &Range<usize>, secret: Range<usize>) {
+    if let Some(field) = parameter_field(page.slice(key)) {
+        value(page, field, secret);
     }
 }
 
@@ -193,7 +183,7 @@ pub(super) fn unique_key(page: &mut Page<'_>, start: usize) {
     if !text.tail(next).starts_with(b"=(") {
         return;
     }
-    let line = next + text.cut(next, next + KEY_LIMIT).line_end(0);
+    let line = next + text.cut(next, next + UNIQUE_KEY_LIMIT).line_end(0);
     let end = memmem::rfind(text.cut(next, line), b") ").map_or(line, |found| next + found);
     let mut item = next + 2;
     for (index, name) in names.iter().enumerate() {
@@ -209,5 +199,22 @@ pub(super) fn unique_key(page: &mut Page<'_>, start: usize) {
             value(page, field, item..item + length);
         }
         item += length + 2;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn very_deep_expressions_are_not_read() {
+        let skipped = |depth: usize| {
+            let text = format!("{}1{}, 2", "(".repeat(depth), ")".repeat(depth));
+            (skip_item(text.as_bytes(), 0), text.len())
+        };
+        let (end, length) = skipped(EXPRESSION_DEPTH_LIMIT);
+        assert_eq!(end, length - ", 2".len());
+        let (end, length) = skipped(EXPRESSION_DEPTH_LIMIT + 1);
+        assert_eq!(end, length);
     }
 }

@@ -11,24 +11,16 @@ use crate::record::{Format, Header, Layout};
 use crate::time::stamp_of_seconds;
 use crate::view::without_prefixes;
 
-/// A record split into fields.
 pub(crate) struct Entry<'a> {
-    /// Date and time, as in a text log.
     pub(crate) stamp: Cow<'a, str>,
-    /// Process number.
     pub(crate) pid: Cow<'a, str>,
-    /// Level: `INFO`, `ERROR` and so on.
     pub(crate) level: Cow<'a, str>,
-    /// Database name or `?`.
     pub(crate) database: Cow<'a, str>,
-    /// Logger name.
     pub(crate) logger: Cow<'a, str>,
-    /// The message with the traceback, without the prefixes of the lines.
     pub(crate) message: Cow<'a, [u8]>,
 }
 
 impl<'a> Entry<'a> {
-    /// Reads a record; returns `None` if it has no fields.
     pub(crate) fn read(record: &'a [u8], layout: Layout) -> Option<Self> {
         let record = record.tail(layout.prefix.length(record));
         if layout.format == Format::Json {
@@ -41,7 +33,7 @@ impl<'a> Entry<'a> {
             level: String::from_utf8_lossy(header.level),
             database: String::from_utf8_lossy(header.database),
             logger: String::from_utf8_lossy(header.logger),
-            message: without_prefixes(record.tail(header.body), layout.prefix),
+            message: without_prefixes(record.tail(header.message_start), layout.prefix),
         })
     }
 
@@ -71,41 +63,33 @@ impl<'a> Entry<'a> {
         })
     }
 
-    /// Returns the request if this is a line of the access log.
     pub(crate) fn request(&self) -> Option<Request> {
-        // With the debug level Odoo 20 writes every request three times.
-        let is_repeated = self.message.starts_with(b"[RE");
-        (!is_repeated).then(|| Request::parse(&self.message))?
+        let repetitions: [&[u8]; 2] = [b"[REQ] ", b"[RES] "];
+        let is_repeated = repetitions
+            .iter()
+            .any(|mark| self.message.starts_with(mark));
+        if is_repeated {
+            return None;
+        }
+        Request::parse(&self.message)
     }
 }
 
-/// What a record is about; one record may have several topics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Topic {
-    /// Lines of the access log.
     Http,
-    /// Queries.
     Sql,
-    /// Calls of methods.
     Rpc,
-    /// Letters, incoming and outgoing.
     Mail,
-    /// Payment providers.
     Payment,
-    /// Authorisation in other services.
     Oauth,
-    /// Notifications from other services and to them.
     Webhook,
-    /// Scheduled actions.
     Cron,
-    /// Successful and failed logins.
     Login,
-    /// Errors with a traceback.
     Traceback,
 }
 
 impl Topic {
-    /// All topics.
     pub(crate) const ALL: [Self; 10] = [
         Self::Http,
         Self::Sql,
@@ -119,7 +103,6 @@ impl Topic {
         Self::Traceback,
     ];
 
-    /// Name for reports.
     pub(crate) fn title(self) -> &'static str {
         match self {
             Self::Http => "HTTP",
@@ -135,7 +118,6 @@ impl Topic {
         }
     }
 
-    /// Tells whether the record is about this topic.
     pub(crate) fn matches(self, entry: &Entry<'_>) -> bool {
         let has = |parts: &[&str]| parts.iter().any(|part| entry.logger.contains(part));
         let mentions = |text: &str| memmem::find(&entry.message, text.as_bytes()).is_some();
@@ -150,6 +132,67 @@ impl Topic {
             Self::Cron => has(&["ir_cron", "WorkerCron"]),
             Self::Login => entry.message.starts_with(b"Login "),
             Self::Traceback => mentions("Traceback (most recent call last)"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry<'a>(logger: &'a str, message: &'a str) -> Entry<'a> {
+        Entry {
+            stamp: "".into(),
+            pid: "".into(),
+            level: "".into(),
+            database: "".into(),
+            logger: logger.into(),
+            message: message.as_bytes().into(),
+        }
+    }
+
+    const REQUEST: &str = "[IP] - - [22/Dec/2026 16:05:04] \"GET /web HTTP/1.1\" 200 - 1 0.1 0.2";
+
+    #[test]
+    fn a_request_written_three_times_is_counted_once() {
+        let messages = [
+            format!("[REQ] {REQUEST}"),
+            format!("[RES] {REQUEST}"),
+            REQUEST.to_owned(),
+        ];
+        let is_counted = |message: &String| entry("odoo.http.server", message).request().is_some();
+        assert_eq!(messages.each_ref().map(is_counted), [false, false, true]);
+    }
+
+    #[test]
+    fn the_traceback_of_a_json_record_is_part_of_its_message() {
+        let record = br#"{"created": 1797955502.1, "levelname": "ERROR", "message": "Failed",
+            "exc_info": "Traceback", "exc_text": "KeyError"}"#;
+        let layout = Layout::detect(&record.map(|byte| if byte == b'\n' { b' ' } else { byte }));
+        let entry = Entry::read(record, layout).unwrap();
+        assert_eq!(entry.message.as_ref(), b"Failed\nTraceback\nKeyError");
+    }
+
+    #[test]
+    fn topics_are_recognised() {
+        for (topic, logger, message) in [
+            (Topic::Http, "werkzeug", REQUEST),
+            (Topic::Sql, "odoo.sql_db", "bad query"),
+            (Topic::Rpc, "odoo.api", "call res.users().read()"),
+            (Topic::Mail, "odoo.addons.mail.models.x", "sent"),
+            (Topic::Payment, "odoo.addons.payment_stripe", "paid"),
+            (Topic::Oauth, "odoo.addons.auth_oauth", "token"),
+            (Topic::Webhook, "odoo.x", "POST /web/hook/1"),
+            (Topic::Cron, "odoo.addons.base.models.ir_cron", "Job done"),
+            (Topic::Login, "odoo.x", "Login failed for db:x"),
+            (
+                Topic::Traceback,
+                "odoo.http",
+                "Failed\nTraceback (most recent call last):",
+            ),
+        ] {
+            assert!(topic.matches(&entry(logger, message)), "{topic:?}");
+            assert!(!topic.matches(&entry("odoo.x", "text")), "{topic:?}");
         }
     }
 }

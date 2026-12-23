@@ -8,20 +8,19 @@ use std::process;
 
 use crate::archive::Packing;
 use crate::error::{Error, Result};
-use crate::source::Source;
+use crate::source::{FileId, Source};
 
-/// A result that appears under its name only when it is complete.
-pub(crate) struct Target {
+pub(crate) struct Target<'a> {
     path: PathBuf,
     draft: PathBuf,
     file: File,
     packing: Option<Packing>,
+    replaced: Option<&'a Source>,
     is_empty: bool,
     is_done: bool,
 }
 
-impl Target {
-    /// Starts writing a file that must not exist unless `force` is set.
+impl<'a> Target<'a> {
     pub(crate) fn create(path: &Path, force: bool) -> Result<Self> {
         if !force && path.symlink_metadata().is_ok() {
             let path = path.display();
@@ -45,16 +44,17 @@ impl Target {
             draft,
             file,
             packing: Packing::of_name(path),
+            replaced: None,
             is_empty: true,
             is_done: false,
         })
     }
 
-    /// Starts writing a replacement of the source itself.
-    pub(crate) fn replace(source: &Source) -> Result<Self> {
+    pub(crate) fn replace(source: &'a Source) -> Result<Self> {
         let path = fs::canonicalize(&source.path).map_err(Error::file("знайти", &source.path))?;
         let mut target = Self::create(&path, true)?;
         target.packing = source.packing;
+        target.replaced = Some(source);
         let original = source.metadata();
         let (uid, gid) = (original.uid(), original.gid());
         let own = target
@@ -73,12 +73,11 @@ impl Target {
         Ok(target)
     }
 
-    /// How the data must be compressed.
     pub(crate) fn packing(&self) -> Option<Packing> {
         self.packing
     }
 
-    /// Appends data, already compressed if [`Target::packing`] requires it.
+    /// Appends data that is already packed with [`Target::packing`].
     pub(crate) fn write(&mut self, data: &[u8]) -> Result<()> {
         self.is_empty &= data.is_empty();
         self.file
@@ -86,8 +85,7 @@ impl Target {
             .map_err(Error::file("записати", &self.draft))
     }
 
-    /// Gives the file its name.
-    pub(crate) fn finish(mut self, replaced: Option<&Source>) -> Result<()> {
+    pub(crate) fn finish(mut self) -> Result<()> {
         if self.is_empty
             && let Some(packing) = self.packing
         {
@@ -97,7 +95,7 @@ impl Target {
         self.file
             .sync_all()
             .map_err(Error::file("записати", &self.draft))?;
-        if let Some(source) = replaced {
+        if let Some(source) = self.replaced {
             source.check_unchanged()?;
         }
         fs::rename(&self.draft, &self.path).map_err(Error::file("створити", &self.path))?;
@@ -106,19 +104,41 @@ impl Target {
     }
 }
 
-impl Drop for Target {
+impl Drop for Target<'_> {
     fn drop(&mut self) {
         if !self.is_done {
-            // Nothing can be done if the draft is already gone.
             let _ = fs::remove_file(&self.draft);
         }
     }
 }
 
-/// Tells whether both paths lead to the same file.
 pub(crate) fn is_same_file(first: &Path, second: &Path) -> bool {
     match (fs::metadata(first), fs::metadata(second)) {
-        (Ok(first), Ok(second)) => (first.dev(), first.ino()) == (second.dev(), second.ino()),
+        (Ok(first), Ok(second)) => FileId::of(&first) == FileId::of(&second),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_log_that_has_grown_is_not_replaced() {
+        let folder = std::env::temp_dir().join(format!("olc-target-{}", process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("odoo.log");
+        fs::write(&path, "one\n").unwrap();
+        let source = Source::open(&path).unwrap();
+        let mut target = Target::replace(&source).unwrap();
+        target.write(b"clean").unwrap();
+        let mut log = OpenOptions::new().append(true).open(&path).unwrap();
+        log.write_all(b"two\n").unwrap();
+        let result = target.finish();
+        let (text, files) = (fs::read(&path).unwrap(), fs::read_dir(&folder).unwrap());
+        let count = files.count();
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(result.is_err());
+        assert_eq!((text.as_slice(), count), (&b"one\ntwo\n"[..], 1));
     }
 }

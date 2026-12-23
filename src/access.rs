@@ -4,16 +4,11 @@ use memchr::memmem;
 
 use crate::bytes::Bytes;
 
-/// One request.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Request {
-    /// `GET`, `POST` and so on.
     pub(crate) method: String,
-    /// Path without parameters; numbers and masks are replaced with `{…}`.
     pub(crate) route: String,
-    /// Status code.
     pub(crate) status: String,
-    /// Duration in seconds, if the line has it.
     pub(crate) seconds: Option<f64>,
 }
 
@@ -30,11 +25,14 @@ impl Request {
         if method.is_empty() || !method.bytes().all(|byte| byte.is_ascii_uppercase()) {
             return None;
         }
-        let numbers: Vec<&str> = rest.split_ascii_whitespace().collect();
-        let status = (*numbers.first()?).to_owned();
-        // Status, size, number of queries, time of the queries, remaining time.
-        let time = |index: usize| numbers.get(index)?.parse::<f64>().ok();
-        let seconds = time(3).zip(time(4)).map(|(queries, rest)| queries + rest);
+        let mut columns = rest.split_ascii_whitespace();
+        let status = columns.next()?.to_owned();
+        let (_size, _query_count) = (columns.next(), columns.next());
+        let mut next_seconds = || columns.next()?.parse::<f64>().ok();
+        let (in_queries, in_python) = (next_seconds(), next_seconds());
+        let seconds = in_queries
+            .zip(in_python)
+            .map(|(queries, python)| queries + python);
         Some(Self {
             method: method.to_owned(),
             route: route(target),
@@ -66,16 +64,14 @@ fn route(target: &str) -> String {
     route
 }
 
-/// Numbers, masks and hashes of assets differ from request to request.
 fn is_variable(part: &str) -> bool {
-    let bytes = part.as_bytes();
-    let is_hash = part.len() >= 7 && bytes.iter().all(u8::is_ascii_hexdigit);
-    let has_digits = bytes.iter().any(u8::is_ascii_digit);
-    part.contains('[')
-        || (is_hash && has_digits)
-        || (!part.is_empty() && bytes.iter().all(u8::is_ascii_digit))
-        // `product-name-42` of website pages.
-        || part.rsplit_once('-').is_some_and(|(_, end)| !end.is_empty() && end.bytes().all(|byte| byte.is_ascii_digit()))
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let is_hash = part.len() >= 7
+        && part.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && part.bytes().any(|byte| byte.is_ascii_digit());
+    let has_mask = part.contains('[');
+    let is_slug = part.rsplit_once('-').is_some_and(|(_, id)| is_number(id));
+    has_mask || is_number(part) || is_hash || is_slug
 }
 
 #[cfg(test)]
@@ -107,7 +103,22 @@ mod tests {
             (request.route.as_str(), request.status.as_str()),
             ("/a", "404")
         );
-        assert!(request.seconds.is_some());
+        assert!((request.seconds.unwrap() - 0.3).abs() < 1e-9);
+    }
+
+    #[test]
+    fn variable_parts_of_a_path_are_replaced() {
+        for (path, expected) in [
+            ("/my/orders/11?a=1", "/my/orders/{…}"),
+            ("/web/content/[TOKEN]", "/web/content/{…}"),
+            ("/a/9c1f03a", "/a/{…}"),
+            ("/shop/desk-lamp-42", "/shop/{…}"),
+            ("/a/deadbeef", "/a/deadbeef"),
+            ("/a/9c1f03", "/a/9c1f03"),
+            ("/shop/desk-lamp", "/shop/desk-lamp"),
+        ] {
+            assert_eq!(route(path), expected);
+        }
     }
 
     #[test]

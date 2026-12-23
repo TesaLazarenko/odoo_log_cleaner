@@ -1,7 +1,4 @@
 //! The text as the rules see it: wrapped literals are joined, encoded characters are decoded.
-//!
-//! A view remembers which raw bytes every character came from, so a value found in the decoded
-//! text is masked in the original one.
 
 use std::borrow::Cow;
 use std::iter;
@@ -12,78 +9,66 @@ use memchr::{memchr, memchr_iter, memmem};
 use crate::bytes::{Bytes, hex_pair, is_blank, is_quote};
 use crate::prefix::{Prefix, docker_json_end};
 
-/// Raw bytes `start..end` that produced one character.
+const PERCENT_DEPTH_LIMIT: u8 = 4;
+
 type Origin = (u32, u32);
 
-/// Decoded text with the way back to the raw bytes.
 pub(crate) struct View<'a> {
+    raw: &'a [u8],
     text: Cow<'a, [u8]>,
     origins: Option<Vec<Origin>>,
-    /// How many times each character was percent-encoded; empty when nothing was.
-    depths: Vec<u8>,
+    percent_depths: Vec<u8>,
     base: usize,
-    shell: Shell,
-    /// The codes of a quoted-printable letter are decoded.
-    is_letter: bool,
+    wrapping: Wrapping,
+    has_quoted_printable: bool,
 }
 
-/// What the message is wrapped in.
 #[derive(Clone, Copy)]
-enum Shell {
-    /// The lines have prefixes; the one of the first line is not a part of the view.
-    Lines(Prefix),
-    /// The message is a JSON string.
-    Json,
+enum Wrapping {
+    NextLines(Prefix),
+    JsonString,
 }
 
 impl<'a> View<'a> {
-    /// Builds a view of a message whose first byte is at `base` in the record.
     pub(crate) fn new(raw: &'a [u8], base: usize, prefix: Prefix) -> Self {
-        Self::raw(raw, base, Shell::Lines(prefix)).decode_all()
+        Self::raw(raw, base, Wrapping::NextLines(prefix)).decode_all()
     }
 
-    /// Builds a view of the contents of a JSON string.
     pub(crate) fn from_json(raw: &'a [u8], base: usize) -> Self {
-        Self::raw(raw, base, Shell::Json).decode_all()
+        Self::raw(raw, base, Wrapping::JsonString).decode_all()
     }
 
-    /// Builds another view of a letter, if this is one, with its codes as they are.
-    ///
-    /// Only some parts of a record are encoded; in the others `token=71af` is not `tokenqaf`.
-    pub(crate) fn without_letter(&self, raw: &'a [u8]) -> Option<Self> {
-        let view = || Self::raw(raw, self.base, self.shell).join_literals();
-        self.is_letter.then(|| view().decode_percents())
+    /// Returns the view with the quoted-printable codes left as they are, if some were decoded.
+    pub(crate) fn without_quoted_printable(&self) -> Option<Self> {
+        let view = || Self::raw(self.raw, self.base, self.wrapping).join_literals();
+        self.has_quoted_printable.then(|| view().decode_percents())
     }
 
-    /// Builds a view where only the prefixes of the lines are removed.
-    pub(crate) fn shell(raw: &'a [u8], base: usize, prefix: Prefix) -> Self {
-        Self::raw(raw, base, Shell::Lines(prefix))
+    pub(crate) fn without_prefixes(raw: &'a [u8], base: usize, prefix: Prefix) -> Self {
+        Self::raw(raw, base, Wrapping::NextLines(prefix))
     }
 
-    fn raw(raw: &'a [u8], base: usize, shell: Shell) -> Self {
+    fn raw(raw: &'a [u8], base: usize, wrapping: Wrapping) -> Self {
         Self {
+            raw,
             text: Cow::Borrowed(raw),
             origins: None,
-            depths: Vec::new(),
+            percent_depths: Vec::new(),
             base,
-            shell,
-            is_letter: false,
+            wrapping,
+            has_quoted_printable: false,
         }
-        .without_shell()
+        .unwrapped()
     }
 
-    /// Takes the message out of its shell.
-    fn without_shell(self) -> Self {
+    fn unwrapped(self) -> Self {
         let has = |byte: u8| memchr(byte, &self.text).is_some();
-        match self.shell {
-            Shell::Json if has(b'\\') => self.map(json_step),
-            Shell::Lines(Prefix::DockerJson) => self.map(docker_json_step),
-            Shell::Lines(prefix) if prefix != Prefix::None && has_more_lines(&self.text) => self
-                .map(match prefix {
-                    Prefix::Service => service_step,
-                    Prefix::Time => time_step,
-                    _ => journal_step,
-                }),
+        match self.wrapping {
+            Wrapping::JsonString if has(b'\\') => self.map(json_step),
+            Wrapping::NextLines(Prefix::DockerJson) => self.map(docker_json_step),
+            Wrapping::NextLines(prefix) if prefix != Prefix::None && has_more_lines(&self.text) => {
+                self.map(|text, index| prefix_step(text, index, prefix))
+            }
             _ => self,
         }
     }
@@ -92,7 +77,7 @@ impl<'a> View<'a> {
         let mut view = self.join_literals();
         if memmem::find(&view.text, b"quoted-printable").is_some() {
             view = view.map(quoted_printable_step);
-            view.is_letter = true;
+            view.has_quoted_printable = true;
         }
         view.decode_percents()
     }
@@ -105,25 +90,23 @@ impl<'a> View<'a> {
         }
     }
 
-    fn decode_percents(mut self) -> Self {
+    fn decode_percents(self) -> Self {
         if has_percent_code(&self.text) {
-            return self.map(percent_step);
+            self.map(percent_step)
+        } else {
+            self
         }
-        self.depths = Vec::new();
-        self
     }
 
-    /// The decoded text.
     pub(crate) fn text(&self) -> &[u8] {
         &self.text
     }
 
-    /// Tells how many times the character was percent-encoded.
-    pub(crate) fn depth(&self, index: usize) -> u8 {
-        self.depths.at(index)
+    pub(crate) fn percent_depth(&self, index: usize) -> u8 {
+        self.percent_depths.at(index)
     }
 
-    /// Returns the raw byte ranges, relative to the record, that make up `span`.
+    /// Returns the parts of the original text that `span` was decoded from.
     pub(crate) fn pieces(&self, span: &Range<usize>) -> Vec<Range<usize>> {
         let Some(origins) = &self.origins else {
             return iter::once(self.base + span.start..self.base + span.end).collect();
@@ -140,33 +123,34 @@ impl<'a> View<'a> {
     }
 
     /// Rewrites the text; `step` consumes bytes at an offset and tells what they stand for.
-    fn map(self, step: fn(&[u8], usize) -> Step) -> Self {
+    fn map(self, step: impl Fn(&[u8], usize) -> Step) -> Self {
         let source = &self.text;
         let mut text = Vec::with_capacity(source.len());
         let mut origins = Vec::with_capacity(source.len());
-        let mut depths = Vec::with_capacity(source.len());
+        let mut percent_depths = Vec::with_capacity(source.len());
         let mut index = 0;
         while index < source.len() {
             let Step {
-                length,
-                depth,
+                consumed,
+                percent_depth,
                 output,
             } = step(source, index);
-            let origin = self.origin(index, index + length);
+            let origin = self.origin(index, index + consumed);
             for &byte in output.as_slice() {
                 text.push(byte);
                 origins.push(origin);
-                depths.push(depth);
+                percent_depths.push(percent_depth);
             }
-            index += length;
+            index += consumed;
         }
         Self {
+            raw: self.raw,
             text: Cow::Owned(text),
             origins: Some(origins),
-            depths,
+            percent_depths,
             base: self.base,
-            shell: self.shell,
-            is_letter: self.is_letter,
+            wrapping: self.wrapping,
+            has_quoted_printable: self.has_quoted_printable,
         }
     }
 
@@ -181,17 +165,12 @@ impl<'a> View<'a> {
     }
 }
 
-/// What the bytes at some offset stand for.
 struct Step {
-    /// How many bytes were consumed, at least one.
-    length: usize,
-    /// How many times the character was percent-encoded.
-    depth: u8,
-    /// The characters they stand for.
+    consumed: usize,
+    percent_depth: u8,
     output: Output,
 }
 
-/// Up to four bytes: one decoded character.
 struct Output {
     bytes: [u8; 4],
     length: usize,
@@ -201,13 +180,17 @@ impl Output {
     fn as_slice(&self) -> &[u8] {
         self.bytes.get(..self.length).unwrap_or_default()
     }
+
+    fn is_empty(&self) -> bool {
+        self.length == 0
+    }
 }
 
 impl Step {
-    fn byte(length: usize, byte: u8) -> Self {
+    fn byte(consumed: usize, byte: u8) -> Self {
         Self {
-            length,
-            depth: 0,
+            consumed,
+            percent_depth: 0,
             output: Output {
                 bytes: [byte, 0, 0, 0],
                 length: 1,
@@ -215,10 +198,10 @@ impl Step {
         }
     }
 
-    fn nothing(length: usize) -> Self {
+    fn nothing(consumed: usize) -> Self {
         Self {
-            length,
-            depth: 0,
+            consumed,
+            percent_depth: 0,
             output: Output {
                 bytes: [0; 4],
                 length: 0,
@@ -226,16 +209,13 @@ impl Step {
         }
     }
 
-    fn character(length: usize, character: char) -> Self {
+    fn character(consumed: usize, character: char) -> Self {
         let mut bytes = [0; 4];
-        let size = character.encode_utf8(&mut bytes).len();
+        let length = character.encode_utf8(&mut bytes).len();
         Self {
-            length,
-            depth: 0,
-            output: Output {
-                bytes,
-                length: size,
-            },
+            consumed,
+            percent_depth: 0,
+            output: Output { bytes, length },
         }
     }
 }
@@ -244,27 +224,13 @@ impl Step {
 ///
 /// The prefix of the first line must be already cut off.
 pub(crate) fn without_prefixes(raw: &[u8], prefix: Prefix) -> Cow<'_, [u8]> {
-    View::shell(raw, 0, prefix).text
+    View::without_prefixes(raw, 0, prefix).text
 }
 
-/// Tells whether there is another line after the first one.
 fn has_more_lines(text: &[u8]) -> bool {
     memchr(b'\n', text).is_some_and(|found| found + 1 < text.len())
 }
 
-fn service_step(text: &[u8], index: usize) -> Step {
-    prefix_step(text, index, Prefix::Service)
-}
-
-fn time_step(text: &[u8], index: usize) -> Step {
-    prefix_step(text, index, Prefix::Time)
-}
-
-fn journal_step(text: &[u8], index: usize) -> Step {
-    prefix_step(text, index, Prefix::Journal)
-}
-
-/// Drops the prefix at the beginning of a line.
 fn prefix_step(text: &[u8], index: usize, prefix: Prefix) -> Step {
     if text.before(index) == b'\n' {
         let length = prefix.length(text.tail(index));
@@ -276,11 +242,9 @@ fn prefix_step(text: &[u8], index: usize, prefix: Prefix) -> Step {
 }
 
 /// Joins the strings from the lines `{"log":"…","stream":"…","time":"…"}`.
-///
-/// Docker cuts long lines, so the pieces are joined without a line break unless they have it.
 fn docker_json_step(text: &[u8], index: usize) -> Step {
     let step = prefix_step(text, index, Prefix::DockerJson);
-    if step.output.length == 0 {
+    if step.output.is_empty() {
         return step;
     }
     match text.at(index) {
@@ -290,7 +254,6 @@ fn docker_json_step(text: &[u8], index: usize) -> Step {
     }
 }
 
-/// Decodes the escapes of a JSON string.
 fn json_step(text: &[u8], index: usize) -> Step {
     let byte = text.at(index);
     if byte != b'\\' {
@@ -383,19 +346,19 @@ fn has_percent_code(text: &[u8]) -> bool {
 /// Decodes `%40`, and `%2540` as well: a link inside a link is encoded twice.
 fn percent_step(text: &[u8], index: usize) -> Step {
     let mut byte = text.at(index);
-    let mut length = 1;
-    let mut depth = 0;
-    while depth < 4 && byte == b'%' {
-        let Some(decoded) = hex_pair(text, index + length) else {
+    let mut consumed = 1;
+    let mut percent_depth = 0;
+    while percent_depth < PERCENT_DEPTH_LIMIT && byte == b'%' {
+        let Some(decoded) = hex_pair(text, index + consumed) else {
             break;
         };
         byte = decoded;
-        length += 2;
-        depth += 1;
+        consumed += 2;
+        percent_depth += 1;
     }
     Step {
-        depth,
-        ..Step::byte(length, byte)
+        percent_depth,
+        ..Step::byte(consumed, byte)
     }
 }
 
@@ -428,8 +391,16 @@ mod tests {
         let raw = b"mail%3Dbuyer%2540acme.example";
         let view = View::new(raw, 0, Prefix::None);
         assert_eq!(view.text(), b"mail=buyer@acme.example");
-        assert_eq!((view.depth(0), view.depth(4), view.depth(10)), (0, 1, 2));
+        assert_eq!([0, 4, 10].map(|index| view.percent_depth(index)), [0, 1, 2]);
         assert_eq!(raw_of(raw, &view, b"buyer@acme"), [b"buyer%2540acme"]);
+    }
+
+    #[test]
+    fn percent_codes_are_decoded_up_to_the_limit() {
+        let view = View::new(b"%25252540", 0, Prefix::None);
+        assert_eq!((view.text(), view.percent_depth(0)), (&b"@"[..], 4));
+        let view = View::new(b"%2525252540", 0, Prefix::None);
+        assert_eq!(view.text(), b"%40");
     }
 
     #[test]
@@ -445,10 +416,13 @@ mod tests {
     #[test]
     fn prefixes_do_not_break_values() {
         let raw = b"one 'abc'\nodoo-1  |   b'def'\nodoo-1  | end\n";
-        let view = View::new(raw, 0, Prefix::Service);
+        let view = View::new(raw, 0, Prefix::Compose);
         assert_eq!(view.text(), b"one 'abcdef'\nend\n");
         assert_eq!(raw_of(raw, &view, b"abcdef"), [b"abc", b"def"]);
+    }
 
+    #[test]
+    fn lines_cut_by_docker_are_joined() {
         let end = r#"","stream":"stderr","time":"2026-12-22T16:05:02Z"}"#;
         let raw = format!("say \\\"ab{end}\n{{\"log\":\"cd\\\"\\n{end}\n");
         let view = View::new(raw.as_bytes(), 0, Prefix::DockerJson);
@@ -462,5 +436,22 @@ mod tests {
         let view = View::from_json(raw, 0);
         assert_eq!(view.text(), "a\n\"О😀\" x".as_bytes());
         assert_eq!(raw_of(raw, &view, "О".as_bytes()), [br"\u041e"]);
+    }
+
+    #[test]
+    fn broken_unicode_escapes_keep_the_offsets() {
+        for (raw, text) in [
+            (r"\ud83dX", "\u{FFFD}X"),
+            (r"\ud83d\u0041X", "\u{FFFD}AX"),
+            (r"\u12X", r"\u12X"),
+            (r"X\", r"X\"),
+        ] {
+            let view = View::from_json(raw.as_bytes(), 0);
+            assert_eq!(view.text(), text.as_bytes(), "{raw}");
+            let found = memchr(b'X', view.text()).unwrap();
+            let pieces = view.pieces(&(found..found + 1));
+            let place = raw.find('X').unwrap();
+            assert_eq!(pieces.first(), Some(&(place..place + 1)), "{raw}");
+        }
     }
 }

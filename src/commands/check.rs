@@ -5,22 +5,19 @@ use std::path::PathBuf;
 
 use clap::Args;
 
-use super::scan::{Place, Report, Style};
-use super::{for_blocks, learn, open};
-use crate::bytes::{Bytes, count_lines};
+use super::report::{BlockPlaces, Report, Style, places};
+use super::{Outcome, for_blocks, learn, open};
+use crate::bytes::Bytes;
 use crate::cli::{ReadOptions, RuleOptions};
-use crate::config::Settings;
-use crate::engine::{Block, Engine};
+use crate::engine::{Block, Engine, Finding};
 use crate::error::{Error, Result};
 use crate::filter::Filter;
 use crate::known::Collector;
 use crate::mask::{Key, Mode};
 use crate::source::Source;
 
-/// How much of the files is compared to tell whether they have the same layout.
-const SAMPLE: u64 = 1 << 20;
+const COMPARED_SIZE: u64 = 1 << 20;
 
-/// Options of the command.
 #[derive(Debug, Args)]
 pub(crate) struct Options {
     /// Очищені логи
@@ -41,10 +38,8 @@ pub(crate) struct Options {
     read: ReadOptions,
 }
 
-/// Runs the command; returns whether any secrets are left.
-pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<bool> {
-    let rules = &options.rules;
-    let settings = Settings::load(rules.config.as_deref(), rules.known_values.as_deref())?;
+pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<Outcome> {
+    let settings = options.rules.settings()?;
     let sources = open(&options.files, &options.read, &Filter::default())?;
     let mut engine = settings.engine(Mode::Redact, &Key::random()?)?;
     let threads = options.read.threads();
@@ -58,7 +53,8 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<bool> {
         for source in &sources {
             report.survey(source, threads)?;
         }
-        return report.print();
+        report.print()?;
+        return Ok(report.outcome());
     };
     let [source] = sources.as_slice() else {
         return Err(Error::Invalid(
@@ -67,19 +63,20 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<bool> {
     };
     let original = Source::open(original)?;
     learn(&mut engine, std::slice::from_ref(&original), threads)?;
-    if has_same_layout(&original, source)? {
+    if seems_to_keep_offsets(&original, source)? {
         let mut report = Report::new(&engine, style, output);
         compare(&engine, (&original, source), threads, &mut report)?;
-        return report.print();
+        report.print()?;
+        return Ok(report.outcome());
     }
     let values = all_values(&engine, &original, threads)?;
     engine.set_known(values);
     let mut report = Report::new(&engine, style, output);
     report.survey(source, threads)?;
-    report.print()
+    report.print()?;
+    Ok(report.outcome())
 }
 
-/// Reports the secrets of the original that stand unchanged at the same places of the copy.
 fn compare(
     engine: &Engine,
     (original, cleaned): (&Source, &Source),
@@ -87,24 +84,20 @@ fn compare(
     report: &mut Report<'_>,
 ) -> Result<()> {
     let work = |block: &Block| survivors(engine, original, cleaned, block);
-    let mut lines = 1;
-    for_blocks(original, threads, work, |(count, places)| {
-        for mut place in places {
-            place.line += lines;
-            report.add(cleaned, &place)?;
-        }
-        lines += count;
+    let mut line = 1;
+    for_blocks(original, threads, work, |found| {
+        report.add(cleaned, line, &found)?;
+        line += found.lines;
         Ok(())
     })
 }
 
-/// Tells whether the second file is the first one with stand-ins of the same length.
-fn has_same_layout(original: &Source, cleaned: &Source) -> Result<bool> {
+fn seems_to_keep_offsets(original: &Source, cleaned: &Source) -> Result<bool> {
     let is_packed = original.packing.is_some() || cleaned.packing.is_some();
-    if is_packed || original.size != cleaned.size {
+    if is_packed || original.size_at_opening() != cleaned.size_at_opening() {
         return Ok(false);
     }
-    let size = original.size.min(SAMPLE);
+    let size = original.size_at_opening().min(COMPARED_SIZE);
     let (first, second) = (original.read(0, size)?, cleaned.read(0, size)?);
     Ok(first
         .iter()
@@ -112,38 +105,22 @@ fn has_same_layout(original: &Source, cleaned: &Source) -> Result<bool> {
         .all(|(one, two)| (*one == b'\n') == (*two == b'\n')))
 }
 
-/// Finds the unchanged secrets of one block.
 fn survivors(
     engine: &Engine,
     original: &Source,
     cleaned: &Source,
     block: &Block,
-) -> Result<(usize, Vec<Place>)> {
+) -> Result<BlockPlaces> {
     let copy = cleaned.read(block.offset, block.offset + block.data.len() as u64)?;
-    let mut found = Vec::new();
-    engine.visit(block, original.layout, |start, findings| {
-        for finding in findings {
-            let is_same = finding.pieces.iter().all(|piece| {
-                let (from, to) = (start + piece.start, start + piece.end);
-                block.data.cut(from, to) == copy.cut(from, to)
-            });
-            if is_same {
-                let line = count_lines(block.data.cut(block.core.start, start + finding.start()));
-                found.push(Place {
-                    line,
-                    kind: finding.span.kind,
-                    rule: finding.span.rule,
-                });
-            }
-        }
-    });
-    Ok((
-        count_lines(block.data.cut(block.core.start, block.core.end)),
-        found,
-    ))
+    let is_kept = |start: usize, finding: &Finding| {
+        finding.pieces.iter().all(|piece| {
+            let (from, to) = (start + piece.start, start + piece.end);
+            block.data.cut(from, to) == copy.cut(from, to)
+        })
+    };
+    Ok(places(engine, original.layout, block, is_kept))
 }
 
-/// Collects all secrets of the original.
 fn all_values(engine: &Engine, original: &Source, threads: usize) -> Result<Collector> {
     let mut all = Collector::default();
     let work = |block: &Block| {

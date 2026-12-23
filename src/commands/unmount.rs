@@ -12,12 +12,9 @@ use clap::Args;
 use crate::bytes::Bytes;
 use crate::error::{Error, Result};
 
-/// Marks the directories that were mounted by this program.
 pub(super) const SUBTYPE: &str = "olc";
-/// An ordinary user cannot mount anything without that program.
 pub(super) const NO_HELPER: &str = "не знайдено fusermount3; встановіть пакет fuse3";
 
-/// Options of the command.
 #[derive(Debug, Args)]
 pub(crate) struct Options {
     /// Папка, яку вказано в mount
@@ -25,7 +22,6 @@ pub(crate) struct Options {
     folder: PathBuf,
 }
 
-/// Runs the command.
 pub(crate) fn run(options: &Options) -> Result<()> {
     let folder = real_path(&options.folder);
     if mounted_type(&folder)? != Some(format!("fuse.{SUBTYPE}")) {
@@ -34,18 +30,22 @@ pub(crate) fn run(options: &Options) -> Result<()> {
             options.folder.display()
         )));
     }
-    // An ordinary user may unmount only with the help of a program from FUSE.
+    unmount_with_helper(&folder, &options.folder)
+}
+
+/// Unmounts with the program from FUSE: an ordinary user has no other way.
+fn unmount_with_helper(folder: &Path, shown: &Path) -> Result<()> {
     for program in ["fusermount3", "fusermount"] {
         let command = Command::new(program)
             .env("LC_ALL", "C")
             .args(["-u", "--"])
-            .arg(&folder)
+            .arg(folder)
             .output();
         match command {
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(Error::file("запустити", program.as_ref())(error)),
             Ok(result) if result.status.success() => return Ok(()),
-            Ok(result) => return Err(refusal(&options.folder, &result.stderr)),
+            Ok(result) => return Err(refusal(shown, &result.stderr)),
         }
     }
     Err(Error::Invalid(NO_HELPER.to_owned()))
@@ -60,7 +60,6 @@ fn refusal(folder: &Path, message: &[u8]) -> Error {
     })
 }
 
-/// Resolves the links in the path, even if the process that served the directory has died.
 fn real_path(path: &Path) -> PathBuf {
     let parent = path
         .parent()
@@ -73,15 +72,13 @@ fn real_path(path: &Path) -> PathBuf {
     resolved.unwrap_or_else(|| path.to_owned())
 }
 
-/// Returns the type of the file system mounted exactly at this path.
 pub(super) fn mounted_type(folder: &Path) -> Result<Option<String>> {
     let list = Path::new("/proc/self/mounts");
     let mounts = fs::read(list).map_err(Error::file("прочитати", list))?;
-    Ok(find_mount(&mounts, &real_path(folder)))
+    Ok(topmost_mount(&mounts, &real_path(folder)))
 }
 
-fn find_mount(mounts: &[u8], folder: &Path) -> Option<String> {
-    // The last one hides the others.
+fn topmost_mount(mounts: &[u8], folder: &Path) -> Option<String> {
     mounts.split(|&byte| byte == b'\n').rev().find_map(|line| {
         let mut words = line.split(|&byte| byte == b' ').skip(1);
         let target = PathBuf::from(OsString::from_vec(unescape(words.next()?)));
@@ -123,7 +120,7 @@ mod tests {
             ("/", Some("ext4")),
             ("/mnt", None),
         ] {
-            let found = find_mount(mounts, Path::new(folder));
+            let found = topmost_mount(mounts, Path::new(folder));
             assert_eq!(found.as_deref(), expected, "{folder}");
         }
     }

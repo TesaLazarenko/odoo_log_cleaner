@@ -7,12 +7,13 @@ use std::thread;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-use crate::commands::{check, clean, inspect, label, rules, scan, stream};
+use crate::commands::{Outcome, check, clean, inspect, label, rules, scan, stream};
 #[cfg(target_os = "linux")]
 use crate::commands::{mount, unmount};
+use crate::config::Settings;
 use crate::error::{Error, Result};
 use crate::mask::Mode;
-use crate::record::Format;
+use crate::record::{Format, Layout};
 
 /// Робота з логами Odoo: огляд, пошук чутливих даних і їх маскування.
 #[derive(Debug, Parser)]
@@ -51,7 +52,6 @@ enum Command {
     Rules(rules::Options),
 }
 
-/// Options of the commands that read logs.
 #[derive(Debug, Args)]
 pub(crate) struct ReadOptions {
     /// Формат лога; типово визначається автоматично
@@ -63,25 +63,35 @@ pub(crate) struct ReadOptions {
 }
 
 impl ReadOptions {
-    /// Number of threads to use.
+    pub(crate) fn layout(&self, detected: Layout) -> Layout {
+        Layout {
+            format: self.format.map_or(detected.format, Format::from),
+            ..detected
+        }
+    }
+
     pub(crate) fn threads(&self) -> usize {
         let chosen = self.threads.map(usize::from).filter(|&count| count > 0);
         chosen.unwrap_or_else(|| thread::available_parallelism().map_or(1, usize::from))
     }
 }
 
-/// Options of the commands that look for secrets.
 #[derive(Debug, Args)]
 pub(crate) struct RuleOptions {
     /// Файл налаштувань; типово olc.toml у поточній папці
     #[arg(long, value_name = "ФАЙЛ")]
-    pub(crate) config: Option<PathBuf>,
+    config: Option<PathBuf>,
     /// Файл зі значеннями, які треба сховати обов'язково, по одному в рядку
     #[arg(long, value_name = "ФАЙЛ")]
-    pub(crate) known_values: Option<PathBuf>,
+    known_values: Option<PathBuf>,
 }
 
-/// Format names for the command line.
+impl RuleOptions {
+    pub(crate) fn settings(&self) -> Result<Settings> {
+        Settings::load(self.config.as_deref(), self.known_values.as_deref())
+    }
+}
+
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub(crate) enum FormatName {
     /// Звичайний текстовий лог Odoo
@@ -107,24 +117,23 @@ impl From<FormatName> for Format {
 /// Returns 0 on success, 1 when `scan` or `check` found secrets and 2 on failure.
 pub fn run() -> ExitCode {
     let output = &mut io::stdout().lock();
-    let result: Result<bool> = match Cli::parse().command {
-        Command::Inspect(options) => inspect::run(&options, output).map(|()| false),
+    let result: Result<Outcome> = match Cli::parse().command {
+        Command::Inspect(options) => inspect::run(&options, output).map(|()| Outcome::Done),
         Command::Scan(options) => scan::run(&options, output),
-        Command::Clean(options) => clean::run(&options).map(|()| false),
-        Command::Stream(options) => stream::run(&options, output).map(|()| false),
+        Command::Clean(options) => clean::run(&options).map(|()| Outcome::Done),
+        Command::Stream(options) => stream::run(&options, output).map(|()| Outcome::Done),
         #[cfg(target_os = "linux")]
-        Command::Mount(options) => mount::run(&options, output).map(|()| false),
+        Command::Mount(options) => mount::run(&options, output).map(|()| Outcome::Done),
         #[cfg(target_os = "linux")]
-        Command::Unmount(options) => unmount::run(&options).map(|()| false),
+        Command::Unmount(options) => unmount::run(&options).map(|()| Outcome::Done),
         Command::Check(options) => check::run(&options, output),
-        Command::Label(options) => label::run(&options, output).map(|()| false),
-        Command::Rules(options) => rules::run(&options, output).map(|()| false),
+        Command::Label(options) => label::run(&options, output).map(|()| Outcome::Done),
+        Command::Rules(options) => rules::run(&options, output).map(|()| Outcome::Done),
     };
     match result {
-        Ok(false) => ExitCode::SUCCESS,
-        Ok(true) => ExitCode::from(1),
-        // The reader of the output has seen enough, for example `head`.
-        Err(Error::Output(error)) if error.kind() == ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Ok(Outcome::Done) => ExitCode::SUCCESS,
+        Ok(Outcome::SecretsFound) => ExitCode::from(1),
+        Err(error) if is_reader_gone(&error) => ExitCode::SUCCESS,
         Err(Error::Reported) => ExitCode::from(2),
         Err(error) => {
             eprintln!("Помилка: {error}");
@@ -133,7 +142,10 @@ pub fn run() -> ExitCode {
     }
 }
 
-/// Chooses the mode: the command line, then the settings, then the default one.
+fn is_reader_gone(error: &Error) -> bool {
+    matches!(error, Error::Output(source) if source.kind() == ErrorKind::BrokenPipe)
+}
+
 pub(crate) fn choose_mode(argument: Option<Mode>, setting: Option<Mode>) -> Mode {
     argument.or(setting).unwrap_or_default()
 }

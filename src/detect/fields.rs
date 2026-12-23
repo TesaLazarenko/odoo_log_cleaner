@@ -10,17 +10,15 @@ use super::values::{self, Link};
 use super::{Method, Page, Rule, Span};
 use crate::bytes::{Bytes, is_blank, is_token, is_word, skip_escape};
 use crate::kind::Kind;
+use crate::mask::mask_length;
 
-/// Longest value of a name, a login or an address.
 const TEXT_LIMIT: usize = 200;
-/// Longest line of source code and of a message about a login.
 const LINE_LIMIT: usize = 4096;
 
 const fn rule(name: &'static str) -> Rule {
     Rule::new(Method::Field, name)
 }
 
-/// Returns the whole field name around its known part.
 pub(super) fn name_around(text: &[u8], stem: &Range<usize>) -> Range<usize> {
     let is_name = |byte: u8| is_word(byte) || byte == b'-';
     let start = skip_escape(text, text.skip_back(stem.start, is_name));
@@ -28,7 +26,6 @@ pub(super) fn name_around(text: &[u8], stem: &Range<usize>) -> Range<usize> {
     start..text.skip(stem.end, is_name)
 }
 
-/// Reads the value of the field and records the secrets it holds.
 pub(super) fn read(
     page: &mut Page<'_>,
     field: Field,
@@ -37,8 +34,8 @@ pub(super) fn read(
     start: usize,
 ) {
     let text = page.text;
-    if matches!(field, Field::Email | Field::Phone | Field::Login) {
-        page.person = true;
+    if field.is_contact() {
+        page.mentions_person = true;
     }
     if field == Field::Login && link == Link::Colon {
         return login_line(page, name, start);
@@ -49,18 +46,17 @@ pub(super) fn read(
         if !is_column {
             value(page, field, quoted.range());
         }
-    } else if matches!(text.at(start), b'[' | b'(') && !matches!(link, Link::Tight | Link::Colon) {
-        let mut items = Vec::new();
-        values::list(text, start, |item| items.push(item.range()));
-        for item in items {
+    } else if matches!(text.at(start), b'[' | b'(')
+        && !matches!(link, Link::Assignment | Link::Colon)
+    {
+        for item in values::list(text, start) {
             value(page, field, item);
         }
-    } else if text.at(start) != b'{' && values::mask_length(text.tail(start)).is_none() {
+    } else if text.at(start) != b'{' && mask_length(text.tail(start)).is_none() {
         bare(page, field, link, start);
     }
 }
 
-/// Treats the whole text as the value of the field.
 pub(super) fn whole(page: &mut Page<'_>, field: Field) {
     value(page, field, 0..page.text.len());
 }
@@ -75,7 +71,6 @@ fn skip_call(text: &[u8], start: usize) -> usize {
     start + call.map_or(0, |call| call.len())
 }
 
-/// Reads a value without quotes.
 fn bare(page: &mut Page<'_>, field: Field, link: Link, start: usize) {
     let text = page.text;
     let is_header = matches!(field, Field::Cookie | Field::Authorization);
@@ -90,15 +85,14 @@ fn bare(page: &mut Page<'_>, field: Field, link: Link, start: usize) {
     }
     let end = values::bare(page.view, start, link, field == Field::Password);
     let found = text.cut(start, end);
-    // The punctuation may belong to a password, but not to `password=None,`.
-    let word = found.skip_back(found.len(), |byte| b",;)]}".contains(&byte));
-    if values::is_empty(found.cut(0, word)) {
+    let unpunctuated = found.skip_back(found.len(), |byte| b",;)]}".contains(&byte));
+    let unpunctuated = found.cut(0, unpunctuated);
+    if values::is_placeholder(unpunctuated) {
         return;
     }
-    if is_code(text, start, link) || found.iter().rposition(|&byte| byte == b'.') == Some(0) {
+    if is_expression(text, start, link) || found.iter().rposition(|&byte| byte == b'.') == Some(0) {
         return;
     }
-    // A word after a colon is more likely to be prose: "invalid token: expected string".
     let is_prose = link == Link::Colon
         && field == Field::Token
         && found.len() < 16
@@ -108,10 +102,9 @@ fn bare(page: &mut Page<'_>, field: Field, link: Link, start: usize) {
     }
 }
 
-/// Tells whether the assignment is a line of source code quoted by a traceback.
-fn is_code(text: &[u8], start: usize, link: Link) -> bool {
+fn is_expression(text: &[u8], start: usize, link: Link) -> bool {
     let first = text.at(start);
-    if !matches!(link, Link::Tight | Link::Loose | Link::Entry)
+    if !matches!(link, Link::Assignment | Link::Operator | Link::Entry)
         || !(first.is_ascii_alphabetic() || first == b'_')
     {
         return false;
@@ -119,13 +112,21 @@ fn is_code(text: &[u8], start: usize, link: Link) -> bool {
     let Some(row) = near_line_start(text, start) else {
         return false;
     };
-    if text.cut(row, row + 4) != b"    " {
-        // `"password" = "__tmp"."password"` and `login = other.login` are SQL.
-        let end = text.skip(start, is_word);
-        return link == Link::Loose && text.at(end) == b'.' && is_word(text.at(end + 1));
+    if text.cut(row, row + 4) == b"    " {
+        is_traceback_source(text, row)
+    } else {
+        is_sql_column(text, start, link)
     }
+}
+
+fn is_traceback_source(text: &[u8], row: usize) -> bool {
     near_line_start(text, row.saturating_sub(1))
         .is_some_and(|previous| text.tail(previous).starts_with(b"  File \""))
+}
+
+fn is_sql_column(text: &[u8], start: usize, link: Link) -> bool {
+    let end = text.skip(start, is_word);
+    link == Link::Operator && text.at(end) == b'.' && is_word(text.at(end + 1))
 }
 
 /// Returns the start of the line unless it is far away: lines of code and messages are short.
@@ -135,10 +136,9 @@ fn near_line_start(text: &[u8], index: usize) -> Option<usize> {
     (start > window || window == 0).then_some(start)
 }
 
-/// Records the secrets in the value of the field.
 pub(super) fn value(page: &mut Page<'_>, field: Field, range: Range<usize>) {
     let found = page.text.cut(range.start, range.end);
-    if values::is_empty(found) {
+    if values::is_placeholder(found) {
         return;
     }
     match field {
@@ -158,20 +158,22 @@ pub(super) fn value(page: &mut Page<'_>, field: Field, range: Range<usize>) {
         Field::Login if is_line(found) => login(page, range, false),
         Field::Name if is_line(found) => page.add(range, Kind::Name, rule("name")),
         Field::Address if is_line(found) => page.add(range, Kind::Address, rule("address")),
-        Field::WeakName if is_line(found) => weak(page, range, Kind::Name, "name"),
-        Field::WeakAddress if is_line(found) => weak(page, range, Kind::Address, "address"),
-        Field::Code if is_code_value(found) => page.add(range, Kind::Token, rule("code")),
+        Field::NameNearPerson if is_line(found) => add_if_person(page, range, Kind::Name, "name"),
+        Field::AddressNearPerson if is_line(found) => {
+            add_if_person(page, range, Kind::Address, "address");
+        }
+        Field::Code if is_authorization_code(found) => page.add(range, Kind::Token, rule("code")),
         Field::Custom(kind) => page.add(range, kind, Rule::new(Method::Custom, "field")),
         _ => {}
     }
 }
 
-fn weak(page: &mut Page<'_>, range: Range<usize>, kind: Kind, name: &'static str) {
-    page.weak.push(Span {
+fn add_if_person(page: &mut Page<'_>, range: Range<usize>, kind: Kind, name: &'static str) {
+    page.spans_if_person.push(Span {
         range,
         kind,
         rule: rule(name),
-        plain: false,
+        is_unlabelled: false,
     });
 }
 
@@ -184,37 +186,40 @@ fn token(page: &mut Page<'_>, range: Range<usize>) {
     }
 }
 
-/// Records a login; one that looks like an email address is an email address.
-pub(super) fn login(page: &mut Page<'_>, range: Range<usize>, failed: bool) {
-    let is_email = is_email(page.slice(&range));
-    let kind = if is_email { Kind::Email } else { Kind::Login };
+pub(super) fn login(page: &mut Page<'_>, range: Range<usize>, may_be_password: bool) {
+    let kind = login_kind(page.slice(&range));
     page.push(Span {
         range,
         kind,
         rule: rule("login"),
-        plain: failed && !is_email,
+        is_unlabelled: may_be_password && kind == Kind::Login,
     });
 }
 
-/// Reads `Login failed for db:x login:y from 10.0.0.1`; the login may contain spaces.
-///
-/// People sometimes type the password instead of the login, so an unknown login gets no label.
-fn login_line(page: &mut Page<'_>, name: &Range<usize>, start: usize) {
-    let text = page.text;
-    let line = text.cut(start, start + LINE_LIMIT);
-    let line = line.cut(0, line.line_end(0));
-    let end = memmem::rfind(line, b" from ")
-        .unwrap_or_else(|| values::bare(page.view, start, Link::Colon, false) - start);
-    let range = start..start + end;
-    let line = near_line_start(text, start).unwrap_or(start);
-    let head = text.cut(line, name.start);
-    let failed = memmem::find(head, b"failed").is_some();
-    if !values::is_empty(page.slice(&range)) {
-        login(page, range, failed);
+pub(crate) fn login_kind(value: &[u8]) -> Kind {
+    if is_email(value) {
+        Kind::Email
+    } else {
+        Kind::Login
     }
 }
 
-/// Splits a cookie header and records the values that are not mere settings.
+/// Reads `Login failed for db:x login:y from 10.0.0.1`; the login may contain spaces.
+fn login_line(page: &mut Page<'_>, name: &Range<usize>, start: usize) {
+    let text = page.text;
+    let rest = text.cut(start, start + LINE_LIMIT);
+    let rest = rest.cut(0, rest.line_end(0));
+    let length = memmem::rfind(rest, b" from ")
+        .unwrap_or_else(|| values::bare(page.view, start, Link::Colon, false) - start);
+    let range = start..start + length;
+    let line_start = near_line_start(text, start).unwrap_or(start);
+    let head = text.cut(line_start, name.start);
+    let may_be_password = memmem::find(head, b"failed").is_some();
+    if !values::is_placeholder(page.slice(&range)) {
+        login(page, range, may_be_password);
+    }
+}
+
 fn cookies(page: &mut Page<'_>, range: &Range<usize>) {
     let mut start = range.start;
     while start < range.end {
@@ -226,7 +231,7 @@ fn cookies(page: &mut Page<'_>, range: &Range<usize>) {
                 .unwrap_or(rest.len());
         let name = text_until_equals(page.text, start, end);
         let value = name.end + 1..end;
-        if name.end < end && !values::is_empty(page.slice(&value)) {
+        if name.end < end && !values::is_placeholder(page.slice(&value)) {
             cookie(page, &name, value);
         }
         start = end + 1;
@@ -271,7 +276,6 @@ fn cookie(page: &mut Page<'_>, name: &Range<usize>, value: Range<usize>) {
     page.add(value, kind, rule("cookie"));
 }
 
-/// Digits, at least `least` of them, with the usual separators.
 fn is_number(text: &[u8], least: usize) -> bool {
     let digits = text.iter().filter(|byte| byte.is_ascii_digit()).count();
     let clean = |&byte: &u8| byte.is_ascii_digit() || b" +-().x/".contains(&byte);
@@ -284,13 +288,11 @@ fn is_account(text: &[u8]) -> bool {
     digits >= 4 && text.len() <= 48 && text.iter().all(clean)
 }
 
-/// A short single line with at least one letter or digit.
 fn is_line(text: &[u8]) -> bool {
     text.len() <= TEXT_LIMIT && !text.contains(&b'\n') && text.iter().any(|&byte| is_word(byte))
 }
 
-/// An `OAuth` code, unlike a product or a country code, is long and has digits.
-fn is_code_value(text: &[u8]) -> bool {
+fn is_authorization_code(text: &[u8]) -> bool {
     text.len() >= 16
         && text.iter().any(u8::is_ascii_digit)
         && text

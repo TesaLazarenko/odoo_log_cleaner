@@ -7,53 +7,39 @@ use memchr::memrchr;
 
 use crate::bytes::Bytes;
 use crate::engine::Block;
-use crate::record::{Format, Layout, next_record};
+use crate::record::{Format, Layout, RECORD_START_LIMIT, next_record};
 
-/// How far the end of a record is looked for.
 pub(crate) const RECORD_LIMIT: usize = 64 << 20;
-/// Context around a block that does not start or end between records.
 pub(crate) const MARGIN: usize = 64 << 10;
-/// The beginning of a line of this length is enough to tell whether a record starts there.
-const HEAD: usize = 1024;
 
-/// A line is longer than [`RECORD_LIMIT`].
 #[derive(Debug)]
 pub(crate) struct TooLong;
 
-/// Collects bytes and gives them back in blocks.
 pub(crate) struct Cutter {
-    /// How the records are written.
     pub(crate) layout: Layout,
     data: Vec<u8>,
-    /// Offset of `data` in the log.
     offset: u64,
-    /// Start of the part that was not given back yet; the bytes before it are its context.
-    start: usize,
-    /// Lines that start here or earlier are already examined.
+    pending_start: usize,
     searched: usize,
-    /// Start of the last record.
     border: Option<usize>,
 }
 
 impl Cutter {
-    /// Creates an empty cutter.
     pub(crate) fn new(layout: Layout) -> Self {
         Self {
             layout,
             data: Vec::new(),
             offset: 0,
-            start: 0,
+            pending_start: 0,
             searched: 0,
             border: None,
         }
     }
 
-    /// The bytes that were not given back yet.
     pub(crate) fn pending(&self) -> &[u8] {
-        self.data.tail(self.start)
+        self.data.tail(self.pending_start)
     }
 
-    /// Reads once, at most `limit` bytes; returns how many bytes were read.
     pub(crate) fn read_from(&mut self, input: &mut dyn Read, limit: usize) -> io::Result<usize> {
         let length = self.data.len();
         self.data.resize(length + limit, 0);
@@ -63,7 +49,6 @@ impl Cutter {
         result
     }
 
-    /// Adds bytes.
     pub(crate) fn push(&mut self, bytes: &[u8]) {
         self.data.extend_from_slice(bytes);
     }
@@ -73,7 +58,10 @@ impl Cutter {
     /// A record without an end is cut between lines.
     pub(crate) fn cut(&mut self, least: usize) -> Result<Option<Block>, TooLong> {
         self.search();
-        if let Some(border) = self.border.filter(|&border| border >= self.start + least) {
+        if let Some(border) = self
+            .border
+            .filter(|&border| border >= self.pending_start + least)
+        {
             return Ok(Some(self.split(border, border, 0)));
         }
         let limit = if self.layout.format == Format::Plain {
@@ -81,24 +69,22 @@ impl Cutter {
         } else {
             RECORD_LIMIT
         };
-        if self.data.len() < self.start + limit.max(HEAD) + MARGIN {
+        if self.data.len() < self.pending_start + limit.max(RECORD_START_LIMIT) + MARGIN {
             return Ok(None);
         }
-        if let Some(border) = self.border.filter(|&border| border > self.start) {
+        if let Some(border) = self.border.filter(|&border| border > self.pending_start) {
             return Ok(Some(self.split(border, border, 0)));
         }
         let end = self.data.len() - MARGIN;
         match self.line_break(end) {
             Some(line) => Ok(Some(self.split(line, line + MARGIN, MARGIN))),
-            None if self.data.len() > self.start + RECORD_LIMIT => Err(TooLong),
+            None if self.data.len() > self.pending_start + RECORD_LIMIT => Err(TooLong),
             None => Ok(None),
         }
     }
 
-    /// Returns all complete lines: the log is silent, so the last record is probably complete.
-    ///
-    /// Its beginning is kept as the context of the lines that may still follow.
-    pub(crate) fn lines(&mut self) -> Option<Block> {
+    /// Returns all complete lines; the beginning of their record is kept as context.
+    pub(crate) fn complete_lines(&mut self) -> Option<Block> {
         self.search();
         let end = self.line_break(self.data.len())?;
         let record = match self.layout.format {
@@ -109,18 +95,16 @@ impl Cutter {
         Some(self.split(end, end, (end - record.min(end)).min(MARGIN)))
     }
 
-    /// Returns everything that is left: the log is over.
     pub(crate) fn rest(&mut self) -> Option<Block> {
         let end = self.data.len();
-        (end > self.start).then(|| self.split(end, end, 0))
+        (end > self.pending_start).then(|| self.split(end, end, 0))
     }
 
-    /// Finds the end of the last line before `end` that was not given back yet.
     fn line_break(&self, end: usize) -> Option<usize> {
-        memrchr(b'\n', self.data.cut(self.start, end)).map(|found| self.start + found + 1)
+        memrchr(b'\n', self.data.cut(self.pending_start, end))
+            .map(|found| self.pending_start + found + 1)
     }
 
-    /// Looks for the starts of records in the new part of the data.
     fn search(&mut self) {
         if self.layout.format == Format::Plain {
             return;
@@ -129,15 +113,13 @@ impl Cutter {
             self.border = Some(found);
             self.searched = found;
         }
-        // Later lines may be incomplete.
-        self.searched = self.searched.max(self.data.len().saturating_sub(HEAD));
+        let certain_end = self.data.len().saturating_sub(RECORD_START_LIMIT);
+        self.searched = self.searched.max(certain_end);
         if self.layout.format == Format::Json && self.data.ends_with(b"\n") {
             self.border = Some(self.data.len());
         }
     }
 
-    /// Gives back the part up to `core_end` together with the context up to `data_end`, keeping
-    /// `context` bytes before `core_end`.
     fn split(&mut self, core_end: usize, data_end: usize, context: usize) -> Block {
         let from = core_end - context;
         let rest = self.data.tail(from).to_vec();
@@ -145,15 +127,14 @@ impl Cutter {
         data.truncate(data_end);
         let block = Block {
             data,
-            core: self.start..core_end,
+            core: self.pending_start..core_end,
             offset: self.offset,
         };
         self.offset += from as u64;
-        self.start = context;
-        self.searched = self.searched.saturating_sub(from);
+        self.pending_start = context;
+        let break_before_pending = context.saturating_sub(1);
+        self.searched = self.searched.saturating_sub(from).min(break_before_pending);
         self.border = None;
-        // The line at the new start is not examined yet.
-        self.searched = self.searched.min(context.saturating_sub(1));
         block
     }
 }
@@ -179,10 +160,10 @@ mod tests {
     fn a_record_is_complete_when_the_next_one_starts() {
         let mut cutter = cutter(ONE);
         assert!(cutter.cut(1).unwrap().is_none());
-        // The header comes in two parts.
-        cutter.push(&TWO.as_bytes()[..30]);
+        let (header_start, rest) = TWO.split_at(30);
+        cutter.push(header_start.as_bytes());
         assert!(cutter.cut(1).unwrap().is_none());
-        cutter.push(&TWO.as_bytes()[30..]);
+        cutter.push(rest.as_bytes());
         assert_eq!(core(&cutter.cut(1).unwrap().unwrap()), ONE);
         assert!(cutter.cut(1).unwrap().is_none());
         assert_eq!(core(&cutter.rest().unwrap()), TWO);
@@ -192,16 +173,16 @@ mod tests {
     #[test]
     fn late_lines_keep_the_beginning_of_their_record() {
         let mut cutter = cutter(&format!("{TWO}{ONE}  par"));
-        let block = cutter.lines().unwrap();
+        let block = cutter.complete_lines().unwrap();
         assert_eq!(core(&block), format!("{TWO}{ONE}"));
-        assert!(cutter.lines().is_none());
+        assert!(cutter.complete_lines().is_none());
         cutter.push(b"tial\n");
-        let block = cutter.lines().unwrap();
+        let block = cutter.complete_lines().unwrap();
         assert_eq!(core(&block), "  partial\n");
         assert_eq!(block.data, format!("{ONE}  partial\n").as_bytes());
         cutter.push(TWO.as_bytes());
         assert!(cutter.cut(1).unwrap().is_none());
-        assert_eq!(core(&cutter.lines().unwrap()), TWO);
+        assert_eq!(core(&cutter.complete_lines().unwrap()), TWO);
     }
 
     #[test]
@@ -211,7 +192,7 @@ mod tests {
         assert_eq!(core(&cutter.cut(1).unwrap().unwrap()), line);
         cutter.push(line.as_bytes());
         assert_eq!(core(&cutter.cut(1).unwrap().unwrap()), line);
-        assert!(cutter.lines().is_none());
+        assert!(cutter.complete_lines().is_none());
     }
 
     #[test]
@@ -235,8 +216,33 @@ mod tests {
     #[test]
     fn a_line_without_an_end_is_an_error() {
         let mut cutter = cutter(ONE);
-        assert!(cutter.lines().is_some());
-        cutter.push(&vec![b'x'; RECORD_LIMIT + 2 * MARGIN]);
+        assert!(cutter.complete_lines().is_some());
+        cutter.push(&vec![b'x'; RECORD_LIMIT + MARGIN - 1]);
+        assert!(cutter.cut(1).unwrap().is_none());
+        cutter.push(b"x");
         assert!(cutter.cut(1).is_err());
+    }
+
+    #[test]
+    fn plain_text_is_cut_between_lines() {
+        let least = 2 * MARGIN;
+        let text = "x".repeat(99) + "\n";
+        let text = text.repeat((least + MARGIN) / text.len() + 1);
+        let mut cutter = Cutter::new(Layout::PLAIN);
+        cutter.push(&text.as_bytes()[..least + MARGIN - 1]);
+        assert!(cutter.cut(least).unwrap().is_none());
+        cutter.push(&text.as_bytes()[least + MARGIN - 1..least + MARGIN]);
+        let block = cutter.cut(least).unwrap().unwrap();
+        assert_eq!(block.core, 0..least / 100 * 100);
+    }
+
+    #[test]
+    fn the_context_of_late_lines_is_limited() {
+        let mut cutter = cutter(ONE);
+        cutter.push("  line\n".repeat(MARGIN / 3).as_bytes());
+        assert_eq!(cutter.complete_lines().unwrap().core.start, 0);
+        cutter.push(b"  late\n");
+        let block = cutter.complete_lines().unwrap();
+        assert_eq!((core(&block), block.core.start), ("  late\n", MARGIN));
     }
 }

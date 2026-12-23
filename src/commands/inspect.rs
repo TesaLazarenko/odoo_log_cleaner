@@ -11,7 +11,6 @@ use clap::Args;
 
 use super::{for_blocks, learn, open};
 use crate::cli::{ReadOptions, RuleOptions};
-use crate::config::Settings;
 use crate::engine::{Block, Engine};
 use crate::error::Result;
 use crate::filter::{Filter, FilterOptions};
@@ -19,7 +18,6 @@ use crate::mask::{Key, Mode};
 use crate::source::Source;
 use stats::Stats;
 
-/// Options of the command.
 #[derive(Debug, Args)]
 pub(crate) struct Options {
     /// Логи
@@ -39,12 +37,8 @@ pub(crate) struct Options {
     read: ReadOptions,
 }
 
-/// Runs the command.
 pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
-    let settings = Settings::load(
-        options.rules.config.as_deref(),
-        options.rules.known_values.as_deref(),
-    )?;
+    let settings = options.rules.settings()?;
     let filter = Filter::new(&options.filter, settings.zone.as_ref())?;
     let sources = open(&options.files, &options.read, &filter)?;
     let mut engine = settings.engine(Mode::Redact, &Key::random()?)?;

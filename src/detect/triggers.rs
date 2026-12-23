@@ -6,73 +6,47 @@ use aho_corasick::{AhoCorasick, AhoCorasickKind};
 
 use super::keys::STEMS;
 
-/// What a found fragment means.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Trigger {
-    /// A part of a field name.
     Stem,
-    /// A phrase after which Odoo writes a secret.
     Place(Place),
-    /// The beginning of a value with a recognisable look.
-    Prefix(Prefix),
-    /// A value from the `--known-values` file.
+    Prefix(SecretPrefix),
     KnownValue,
 }
 
-/// Places in the messages of Odoo and its libraries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Place {
-    /// A method whose string arguments are passwords.
     PasswordArguments,
-    /// A call with a login and a password among the arguments.
     LoginArguments,
-    /// `set_param('key', 'value')`.
-    Parameter,
-    /// `AUTH PLAIN dGVzdA==`.
+    SetParam,
     SmtpAuth,
-    /// `send: 'dGVzdA==\r\n'`, the second step of `AUTH LOGIN`.
     SmtpSend,
-    /// `Session rotated: aaaa -> bbbb`.
     SessionRotated,
-    /// `inserts device log: aaaa - 10.0.0.1`.
     DeviceLog,
-    /// ` S/aaaaaaaa - [`.
-    SessionPrefix,
-    /// `/sessions/aa/aaaa...`.
+    AccessLogSession,
     SessionFile,
-    /// `email sent for user <login>`.
     ResetEmail,
-    /// `Password change for 'login'`.
     PasswordChange,
-    /// The next part of the path is a token.
     PathToken,
-    /// `hooks.slack.com/services/T/B/token`.
     SlackHook,
-    /// `api.telegram.org/bot123:token`.
     TelegramBot,
-    /// `Key (login)=(olena) already exists`.
     UniqueKey,
-    /// `INSERT INTO table (...) VALUES (...)`.
     SqlInsert,
-    /// `(VALUES (...)) AS "__tmp"("id", "name")`.
     SqlBatch,
-    /// A part of a letter in base64.
     Base64Body,
 }
 
-/// Values that are recognised by their beginning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Prefix {
-    /// `eyJ...` of JSON web tokens.
+pub(super) enum SecretPrefix {
     Jwt,
-    /// `Bearer` and `Basic` credentials.
-    Scheme,
-    /// Keys and tokens of well-known services; the number is the least length of the rest.
-    Service(u8),
-    /// Hashes of passwords.
+    AuthScheme,
+    Service { least_rest: u8 },
     Hash,
-    /// Private keys.
     PrivateKey,
+}
+
+const fn service(least_rest: u8) -> SecretPrefix {
+    SecretPrefix::Service { least_rest }
 }
 
 const PLACES: [(&str, Place); 37] = [
@@ -83,7 +57,7 @@ const PLACES: [(&str, Place); 37] = [
     ("authenticate(", Place::LoginArguments),
     ("_login(", Place::LoginArguments),
     ("execute_kw(", Place::LoginArguments),
-    ("set_param(", Place::Parameter),
+    ("set_param(", Place::SetParam),
     ("auth plain ", Place::SmtpAuth),
     ("auth login ", Place::SmtpAuth),
     ("auth xoauth2 ", Place::SmtpAuth),
@@ -91,7 +65,7 @@ const PLACES: [(&str, Place); 37] = [
     ("session rotated: ", Place::SessionRotated),
     ("device log: ", Place::DeviceLog),
     ("device log (", Place::DeviceLog),
-    (" s/", Place::SessionPrefix),
+    (" s/", Place::AccessLogSession),
     ("/sessions/", Place::SessionFile),
     ("email sent for user <", Place::ResetEmail),
     ("email sent for password reset of user <", Place::ResetEmail),
@@ -115,51 +89,49 @@ const PLACES: [(&str, Place); 37] = [
     ("transfer-encoding: base64", Place::Base64Body),
 ];
 
-const PREFIXES: [(&str, Prefix); 34] = [
-    ("eyj", Prefix::Jwt),
-    ("bearer ", Prefix::Scheme),
-    ("basic ", Prefix::Scheme),
-    ("$pbkdf2", Prefix::Hash),
-    ("$argon2", Prefix::Hash),
-    ("$2a$", Prefix::Hash),
-    ("$2b$", Prefix::Hash),
-    ("$2y$", Prefix::Hash),
-    ("$6$", Prefix::Hash),
-    ("-----begin ", Prefix::PrivateKey),
-    ("sk_live_", Prefix::Service(16)),
-    ("sk_test_", Prefix::Service(16)),
-    ("rk_live_", Prefix::Service(16)),
-    ("rk_test_", Prefix::Service(16)),
-    ("whsec_", Prefix::Service(16)),
-    ("tok_", Prefix::Service(14)),
-    ("ghp_", Prefix::Service(30)),
-    ("gho_", Prefix::Service(30)),
-    ("ghs_", Prefix::Service(30)),
-    ("github_pat_", Prefix::Service(30)),
-    ("glpat-", Prefix::Service(16)),
-    ("xoxb-", Prefix::Service(16)),
-    ("xoxp-", Prefix::Service(16)),
-    ("xapp-", Prefix::Service(16)),
-    ("shpat_", Prefix::Service(16)),
-    ("shpss_", Prefix::Service(16)),
-    ("sk-ant-", Prefix::Service(16)),
-    ("sk-proj-", Prefix::Service(16)),
-    ("akia", Prefix::Service(16)),
-    ("aiza", Prefix::Service(30)),
-    ("ya29.", Prefix::Service(16)),
-    ("4/0a", Prefix::Service(16)),
-    ("1//0", Prefix::Service(24)),
-    ("sg.", Prefix::Service(32)),
+const PREFIXES: [(&str, SecretPrefix); 34] = [
+    ("eyj", SecretPrefix::Jwt),
+    ("bearer ", SecretPrefix::AuthScheme),
+    ("basic ", SecretPrefix::AuthScheme),
+    ("$pbkdf2", SecretPrefix::Hash),
+    ("$argon2", SecretPrefix::Hash),
+    ("$2a$", SecretPrefix::Hash),
+    ("$2b$", SecretPrefix::Hash),
+    ("$2y$", SecretPrefix::Hash),
+    ("$6$", SecretPrefix::Hash),
+    ("-----begin ", SecretPrefix::PrivateKey),
+    ("sk_live_", service(16)),
+    ("sk_test_", service(16)),
+    ("rk_live_", service(16)),
+    ("rk_test_", service(16)),
+    ("whsec_", service(16)),
+    ("tok_", service(14)),
+    ("ghp_", service(30)),
+    ("gho_", service(30)),
+    ("ghs_", service(30)),
+    ("github_pat_", service(30)),
+    ("glpat-", service(16)),
+    ("xoxb-", service(16)),
+    ("xoxp-", service(16)),
+    ("xapp-", service(16)),
+    ("shpat_", service(16)),
+    ("shpss_", service(16)),
+    ("sk-ant-", service(16)),
+    ("sk-proj-", service(16)),
+    ("akia", service(16)),
+    ("aiza", service(30)),
+    ("ya29.", service(16)),
+    ("4/0a", service(16)),
+    ("1//0", service(24)),
+    ("sg.", service(32)),
 ];
 
-/// Finds all fragments in one pass.
 pub(super) struct Triggers {
     automaton: AhoCorasick,
     meanings: Vec<Trigger>,
 }
 
 impl Triggers {
-    /// Builds the automaton; returns `None` if there are too many patterns for it.
     pub(super) fn new<'a>(
         names: impl Iterator<Item = &'a [u8]>,
         known_values: &'a [Vec<u8>],
@@ -193,7 +165,6 @@ impl Triggers {
         })
     }
 
-    /// Returns the fragments in the order of their ends.
     pub(super) fn find(&self, text: &[u8]) -> impl Iterator<Item = (Trigger, Range<usize>)> {
         self.automaton
             .find_overlapping_iter(text)

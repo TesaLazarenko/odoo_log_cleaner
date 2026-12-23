@@ -6,6 +6,7 @@ pub(crate) mod inspect;
 pub(crate) mod label;
 #[cfg(target_os = "linux")]
 pub(crate) mod mount;
+mod report;
 pub(crate) mod rules;
 pub(crate) mod scan;
 pub(crate) mod stream;
@@ -27,14 +28,16 @@ use crate::parallel::in_order;
 use crate::record::Format;
 use crate::source::{Jobs, Source};
 
-/// Opens the logs and finds the parts of them that may have records for the filter.
+pub(crate) enum Outcome {
+    Done,
+    SecretsFound,
+}
+
 fn open(files: &[PathBuf], options: &ReadOptions, filter: &Filter) -> Result<Vec<Source>> {
     let mut sources = Vec::with_capacity(files.len());
     for path in files {
         let mut source = Source::open(path)?;
-        if let Some(format) = options.format {
-            source.layout.format = format.into();
-        }
+        source.layout = options.layout(source.layout);
         check_filter(&source, filter)?;
         source.select(filter)?;
         sources.push(source);
@@ -42,9 +45,8 @@ fn open(files: &[PathBuf], options: &ReadOptions, filter: &Filter) -> Result<Vec
     Ok(sources)
 }
 
-/// Fails if the filter cannot be applied to the log.
 fn check_filter(source: &Source, filter: &Filter) -> Result<()> {
-    if source.layout.format == Format::Plain && source.size > 0 && !filter.is_empty() {
+    if source.layout.format == Format::Plain && source.size_at_opening() > 0 && !filter.is_empty() {
         return Err(no_records(&source.path));
     }
     Ok(())
@@ -58,7 +60,6 @@ fn no_records(path: &Path) -> Error {
     ))
 }
 
-/// Reads the key of the labels or creates it.
 fn key(path: Option<&Path>) -> Result<Key> {
     let Some(path) = path else {
         return Key::random();
@@ -73,7 +74,6 @@ fn key(path: Option<&Path>) -> Result<Key> {
     Ok(key)
 }
 
-/// Runs `work` for every chosen block of the log and passes the results to `sink` in order.
 fn for_blocks<T: Send>(
     source: &Source,
     threads: usize,
@@ -84,14 +84,12 @@ fn for_blocks<T: Send>(
     in_order(source.jobs()?, threads, work, sink)
 }
 
-/// Numbers of masked values by kind.
 #[derive(Default)]
 struct Summary {
     records: u64,
-    kinds: BTreeMap<Kind, u64>,
+    masked_by_kind: BTreeMap<Kind, u64>,
 }
 
-/// Cleans the log and passes the text, compressed if necessary, to `sink`.
 fn clean_blocks(
     engine: &Engine,
     source: &Source,
@@ -104,7 +102,7 @@ fn clean_blocks(
         let text = engine.clean(block, source.layout, |_, findings| {
             summary.records += 1;
             for finding in findings {
-                *summary.kinds.entry(finding.span.kind).or_default() += 1;
+                *summary.masked_by_kind.entry(finding.span.kind).or_default() += 1;
             }
         });
         let text = match packing {
@@ -120,11 +118,9 @@ fn clean_blocks(
     })
 }
 
-/// The first pass: collects the secrets recognised by context and gives them to the engine.
+/// Collects the secrets recognised by context from the whole logs, whatever the filter is.
 ///
-/// The whole log is read, whatever the filter is: a secret of the chosen time may be recognisable
-/// only in an earlier or a later record. The chosen time goes first, because the number of the
-/// remembered secrets is limited.
+/// The chosen blocks go first: the number of remembered secrets is limited.
 fn learn(engine: &mut Engine, sources: &[Source], threads: usize) -> Result<()> {
     let mut all = Collector::default();
     let mut collect = |source: &Source, jobs: Jobs<'_>| {
@@ -159,7 +155,6 @@ fn warn_full(count: usize) {
     );
 }
 
-/// Formats a number with spaces between thousands.
 fn grouped(number: u64) -> String {
     let digits = number.to_string();
     let mut text = String::with_capacity(digits.len() * 2);

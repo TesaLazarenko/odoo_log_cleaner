@@ -19,19 +19,15 @@ use super::unmount::{NO_HELPER, SUBTYPE, mounted_type};
 use super::{key, learn, open};
 use crate::bytes::Bytes;
 use crate::cli::{ReadOptions, RuleOptions};
-use crate::config::Settings;
 use crate::error::{Error, Result};
 use crate::filter::Filter;
-use crate::folder::{Folder, Log, check_packing};
+use crate::folder::{Folder, Log, refuse_archive};
 use crate::mask::Mode;
 use crate::source::Source;
 
-/// Most blocks that are masked in advance: they must fit into the memory for ready blocks.
-const AHEAD: usize = 8;
-/// The background process writes this byte when the file is ready.
+const MOST_SERVING_THREADS: usize = 8;
 const READY: u8 = 0;
 
-/// Options of the command.
 #[derive(Debug, Args)]
 pub(crate) struct Options {
     /// Логи; кожен буде в папці під своїм ім'ям
@@ -50,7 +46,6 @@ pub(crate) struct Options {
     /// Не переходити у фон; Ctrl+C завершує роботу
     #[arg(long)]
     foreground: bool,
-    /// Set for the background process.
     #[arg(long, hide = true)]
     background: bool,
     #[command(flatten)]
@@ -59,7 +54,6 @@ pub(crate) struct Options {
     read: ReadOptions,
 }
 
-/// Runs the command.
 pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
     if options.foreground || options.background {
         return serve(options);
@@ -74,7 +68,7 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
     Ok(())
 }
 
-/// Starts this program once more and waits until the file is ready.
+/// Starts the same command as a process that Ctrl+C in this terminal does not stop.
 fn start_in_background() -> Result<()> {
     let failed = || Error::file("запустити", "olc".as_ref());
     let mut child = Command::new(env::current_exe().map_err(failed())?)
@@ -83,7 +77,6 @@ fn start_in_background() -> Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        // Ctrl+C in the terminal must not stop it.
         .process_group(0)
         .spawn()
         .map_err(failed())?;
@@ -98,7 +91,6 @@ fn start_in_background() -> Result<()> {
     Err(Error::Reported)
 }
 
-/// Shows the messages of the background process; returns whether the file is ready.
 fn pass_messages(mut messages: ChildStderr) -> Result<bool> {
     let mut buffer = [0; 4096];
     loop {
@@ -116,7 +108,6 @@ fn pass_messages(mut messages: ChildStderr) -> Result<bool> {
     }
 }
 
-/// Mounts the directory and answers the kernel until it is unmounted.
 fn serve(options: &Options) -> Result<()> {
     if !Path::new("/dev/fuse").exists() {
         return Err(Error::Invalid(
@@ -125,10 +116,7 @@ fn serve(options: &Options) -> Result<()> {
                 .to_owned(),
         ));
     }
-    let settings = Settings::load(
-        options.rules.config.as_deref(),
-        options.rules.known_values.as_deref(),
-    )?;
+    let settings = options.rules.settings()?;
     let folder = path::absolute(&options.folder).map_err(Error::file("знайти", &options.folder))?;
     prepare(&folder)?;
     let sources = open(&options.files, &options.read, &Filter::default())?;
@@ -142,8 +130,7 @@ fn serve(options: &Options) -> Result<()> {
     drop(sources);
     let title = logs.first().map_or_default(|log| log.path.clone());
     let format = options.read.format.map(Into::into);
-    let ahead = (threads - 1).min(AHEAD);
-    let files = Folder::new(logs, engine, format, ahead, options.foreground)?;
+    let files = Folder::new(logs, engine, format, threads - 1, options.foreground)?;
     let mut config = Config::default();
     config.mount_options = vec![
         MountOption::RO,
@@ -153,7 +140,7 @@ fn serve(options: &Options) -> Result<()> {
         MountOption::Subtype(SUBTYPE.to_owned()),
         MountOption::FSName(title.to_string_lossy().into_owned()),
     ];
-    config.n_threads = Some(threads.min(AHEAD));
+    config.n_threads = Some(threads.min(MOST_SERVING_THREADS));
     let failed = || Error::file("змонтувати", &folder);
     let mut session = match Session::new(files, &folder, &config) {
         Ok(session) => session,
@@ -164,8 +151,7 @@ fn serve(options: &Options) -> Result<()> {
     };
     unmount_on_signal(session.unmount_callable())?;
     if options.background {
-        // Otherwise the file system of the current directory could not be unmounted.
-        env::set_current_dir("/").map_err(failed())?;
+        leave_current_directory().map_err(failed())?;
         io::stderr().write_all(&[READY])?;
     } else {
         eprintln!("Готово: {}. Ctrl+C завершує роботу.", folder.display());
@@ -173,7 +159,11 @@ fn serve(options: &Options) -> Result<()> {
     session.run().map_err(failed())
 }
 
-/// Makes sure that the directory is there and that nothing will be hidden by the logs.
+/// Lets the file system of the current directory be unmounted.
+fn leave_current_directory() -> io::Result<()> {
+    env::set_current_dir("/")
+}
+
 fn prepare(folder: &Path) -> Result<()> {
     if mounted_type(folder)?.is_some() {
         let folder = folder.display();
@@ -195,11 +185,10 @@ fn prepare(folder: &Path) -> Result<()> {
     }
 }
 
-/// Returns the names of the files in the directory.
 fn logs(sources: &[Source]) -> Result<Vec<Log>> {
     let mut logs: Vec<Log> = Vec::with_capacity(sources.len());
     for source in sources {
-        check_packing(source)?;
+        refuse_archive(source)?;
         let path = path::absolute(&source.path).map_err(Error::file("знайти", &source.path))?;
         let name: OsString = path.file_name().unwrap_or_default().to_owned();
         if logs.iter().any(|log| log.name == name) {
@@ -213,7 +202,7 @@ fn logs(sources: &[Source]) -> Result<Vec<Log>> {
     Ok(logs)
 }
 
-/// Unmounts the directory when the process is asked to stop; the second signal stops it at once.
+/// The second signal stops the process at once.
 fn unmount_on_signal(mut unmounter: SessionUnmounter) -> Result<()> {
     let failed = Error::file("стежити за сигналами", "olc".as_ref());
     let mut signals = Signals::new([SIGHUP, SIGINT, SIGTERM]).map_err(failed)?;

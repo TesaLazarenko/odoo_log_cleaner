@@ -3,44 +3,36 @@
 use memchr::memchr;
 use memchr::memmem;
 
-use crate::bytes::{Bytes, is_blank, number};
-use crate::prefix::{Prefix, skip_colours};
+use crate::bytes::{Bytes, has_shape, is_blank, number};
+use crate::prefix::{PREFIX_LIMIT, Prefix, skip_colours};
 
-/// Length of the `2026-12-22 16:26:04,108` stamp.
-const STAMP: usize = 23;
+pub(crate) const STAMP_SHAPE: &[u8; 23] = b"0000-00-00 00:00:00,000";
+pub(crate) const SAMPLE_LINES: usize = 1000;
+const HEADER_LIMIT: usize = 512;
+pub(crate) const RECORD_START_LIMIT: usize = PREFIX_LIMIT + HEADER_LIMIT;
 
-/// How the records are written in the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Format {
-    /// The usual text log of Odoo; a record may take several lines.
     Text,
-    /// One JSON object per line (`odoo.logging.JSONFormatter`, Odoo 20).
     Json,
-    /// No Odoo records were recognised.
     Plain,
 }
 
-/// How the log is written: the format of the records and what stands before every line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Layout {
-    /// Format of the records.
     pub(crate) format: Format,
-    /// Prefix of the lines.
     pub(crate) prefix: Prefix,
 }
 
 impl Layout {
-    /// A text without records.
     pub(crate) const PLAIN: Self = Self {
         format: Format::Plain,
         prefix: Prefix::None,
     };
 
-    /// Recognises the layout by the first lines of the log.
     pub(crate) fn detect(sample: &[u8]) -> Self {
-        let lines = || sample.split(|&byte| byte == b'\n').take(1000);
-        let prefixes = std::iter::once(Prefix::None).chain(Prefix::ALL);
-        for prefix in prefixes {
+        let lines = || sample.split(|&byte| byte == b'\n').take(SAMPLE_LINES);
+        for prefix in Prefix::ALL {
             let records = || {
                 lines().filter_map(move |line| {
                     let length = prefix.length(line);
@@ -69,21 +61,14 @@ fn is_json_record(line: &[u8], prefix: Prefix) -> bool {
     line.first() == Some(&b'{') && memmem::find(line, name).is_some()
 }
 
-/// The fixed part at the beginning of a text record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Header<'a> {
-    /// Date and time as written in the log.
     pub(crate) stamp: &'a [u8],
-    /// Process number.
     pub(crate) pid: &'a [u8],
-    /// Level: `INFO`, `ERROR` and so on.
     pub(crate) level: &'a [u8],
-    /// Database name or `?`.
     pub(crate) database: &'a [u8],
-    /// Logger name.
     pub(crate) logger: &'a [u8],
-    /// Offset of the message.
-    pub(crate) body: usize,
+    pub(crate) message_start: usize,
 }
 
 impl<'a> Header<'a> {
@@ -92,7 +77,7 @@ impl<'a> Header<'a> {
         if !is_stamp(line) {
             return None;
         }
-        let (pid, next) = word(line, STAMP + 1)?;
+        let (pid, next) = word(line, STAMP_SHAPE.len() + 1)?;
         number(pid)?;
         let start = skip_colours(line, next);
         let end = line.skip(start, |byte| byte.is_ascii_uppercase());
@@ -108,55 +93,42 @@ impl<'a> Header<'a> {
             return None;
         }
         Some(Self {
-            stamp: line.cut(0, STAMP),
+            stamp: line.cut(0, STAMP_SHAPE.len()),
             pid,
             level: line.cut(start, end),
             database,
             logger,
-            body: (stop + 2).min(line.len()),
+            message_start: (stop + 2).min(line.len()),
         })
     }
 }
 
-/// Finds the colon of a record with an empty message, where the trailing space may be trimmed.
 fn last_colon(line: &[u8], start: usize) -> Option<usize> {
     let end = line.line_end(start);
     (line.before(end) == b':').then(|| end - 1 - start)
 }
 
-/// Returns the word at `start` and the offset after the space that follows it.
 fn word(line: &[u8], start: usize) -> Option<(&[u8], usize)> {
     let length = memchr(b' ', line.tail(start))?;
     (length > 0).then(|| (line.cut(start, start + length), start + length + 1))
 }
 
 fn is_stamp(line: &[u8]) -> bool {
-    const SHAPE: &[u8; STAMP] = b"0000-00-00 00:00:00,000";
-    line.len() > STAMP
-        && line.at(4) == b'-'
-        && line.at(STAMP) == b' '
-        && line.iter().zip(SHAPE).all(|(&byte, &shape)| {
-            if shape == b'0' {
-                byte.is_ascii_digit()
-            } else {
-                byte == shape
-            }
-        })
+    let end = STAMP_SHAPE.len();
+    line.at(4) == b'-' && line.at(end) == b' ' && has_shape(line.cut(0, end), STAMP_SHAPE)
 }
 
-/// Tells whether a record starts at the beginning of `line`.
 pub(crate) fn starts_record(line: &[u8], layout: Layout) -> bool {
     match layout.format {
         Format::Text => {
             let line = line.tail(layout.prefix.length(line));
-            is_stamp(line) && Header::parse(line.cut(0, 512)).is_some()
+            is_stamp(line) && Header::parse(line.cut(0, HEADER_LIMIT)).is_some()
         }
         Format::Json => !line.is_empty(),
         Format::Plain => false,
     }
 }
 
-/// Finds the first record that starts after a line break at or after `from`.
 pub(crate) fn next_record(data: &[u8], from: usize, layout: Layout) -> Option<usize> {
     let mut position = from;
     loop {
@@ -167,7 +139,6 @@ pub(crate) fn next_record(data: &[u8], from: usize, layout: Layout) -> Option<us
     }
 }
 
-/// Iterates over the records of a text; everything before the first one is a record too.
 pub(crate) struct Records<'a> {
     data: &'a [u8],
     start: usize,
@@ -175,7 +146,6 @@ pub(crate) struct Records<'a> {
 }
 
 impl<'a> Records<'a> {
-    /// Starts from the beginning of `data`.
     pub(crate) fn new(data: &'a [u8], layout: Layout) -> Self {
         Self {
             data,
@@ -211,7 +181,7 @@ mod tests {
         assert_eq!(header.level, b"INFO");
         assert_eq!(header.database, b"odoo18");
         assert_eq!(header.logger, b"odoo.http");
-        assert_eq!(LINE.tail(header.body), b"Hello: world");
+        assert_eq!(LINE.tail(header.message_start), b"Hello: world");
     }
 
     #[test]
@@ -223,16 +193,30 @@ mod tests {
 
     #[test]
     fn continuation_lines_belong_to_the_record() {
-        let text = b"noise\n2026-12-22 16:26:04,108 34 INFO db a.b: one\n {'x': 1}\n\
-            2026-12-22 of something\n2026-12-22 16:26:04,109 34 INFO db a.b: two\n";
-        let layout = Layout::detect(text);
-        let starts: Vec<usize> = Records::new(text, layout).map(|item| item.0).collect();
-        assert_eq!(starts.len(), 3);
-        let joined: Vec<u8> = Records::new(text, layout)
-            .flat_map(|item| item.1)
-            .copied()
+        let one = "2026-12-22 16:26:04,108 34 INFO db a.b: one\n {'x': 1}\n\
+            2026-12-22 of something\n";
+        let two = "2026-12-22 16:26:04,109 34 INFO db a.b: two\n";
+        let text = format!("noise\n{one}{two}");
+        let layout = Layout::detect(text.as_bytes());
+        let records: Vec<&[u8]> = Records::new(text.as_bytes(), layout)
+            .map(|item| item.1)
             .collect();
-        assert_eq!(joined, text);
+        assert_eq!(records, ["noise\n", one, two].map(str::as_bytes));
+    }
+
+    #[test]
+    fn a_header_is_read_up_to_its_limit() {
+        let layout = Layout {
+            format: Format::Text,
+            prefix: Prefix::None,
+        };
+        let starts = |length: usize| {
+            let start = "2026-12-22 16:26:04,108 34 INFO db ";
+            let logger = "a".repeat(length - start.len() - 1);
+            starts_record(format!("{start}{logger}: text").as_bytes(), layout)
+        };
+        assert!(starts(HEADER_LIMIT));
+        assert!(!starts(HEADER_LIMIT + 1));
     }
 
     #[test]
@@ -245,9 +229,9 @@ mod tests {
             (
                 format!("db-1 | x\nodoo-1 | {text}"),
                 Format::Text,
-                Prefix::Service,
+                Prefix::Compose,
             ),
-            (format!("odoo-1 | {json}"), Format::Json, Prefix::Service),
+            (format!("odoo-1 | {json}"), Format::Json, Prefix::Compose),
             (
                 format!("Dec 22 16:05:02 web odoo[1]: {text}"),
                 Format::Text,

@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use crate::bytes::Bytes;
 use crate::detect::{Detector, Method, Span};
+use crate::entry::Entry;
 use crate::filter::Filter;
 use crate::json;
 use crate::kind::Kind;
@@ -13,28 +14,25 @@ use crate::prefix::Prefix;
 use crate::record::{Format, Header, Layout, Records};
 use crate::view::View;
 
-/// A part of the file that is processed at once.
 pub(crate) struct Block {
-    /// Bytes of the file, possibly with some context around the block itself.
     pub(crate) data: Vec<u8>,
-    /// The block itself.
     pub(crate) core: Range<usize>,
-    /// Offset of `data` in the file.
     pub(crate) offset: u64,
 }
 
-/// A record or its part that belongs to a block.
 struct Part<'a> {
-    /// Offset of the record in the data of the block.
     start: usize,
-    /// The record with its context.
     record: &'a [u8],
-    /// The part itself, relative to the record.
     core: Range<usize>,
 }
 
+impl Part<'_> {
+    fn continues_a_record(&self) -> bool {
+        self.core.start > 0
+    }
+}
+
 impl<'a> Part<'a> {
-    /// Returns `None` if the record is only a context of the block.
     fn new(block: &Block, start: usize, record: &'a [u8]) -> Option<Self> {
         let core = block.core.start.max(start)..block.core.end.min(start + record.len());
         (core.start < core.end).then(|| Self {
@@ -45,34 +43,28 @@ impl<'a> Part<'a> {
     }
 }
 
-/// A secret in the raw text.
 #[derive(Debug)]
 pub(crate) struct Finding {
-    /// The secret and the rule that found it; the range belongs to the decoded text.
     pub(crate) span: Span,
-    /// Decoded value.
     pub(crate) value: Vec<u8>,
-    /// Raw pieces of the value, relative to the record.
     pub(crate) pieces: Vec<Range<usize>>,
-    /// The mask has to be put in quotes: the value was a JSON number.
-    quoted: bool,
+    needs_quotes: bool,
 }
 
 impl Finding {
-    /// Offset of the first raw byte.
     pub(crate) fn start(&self) -> usize {
         self.pieces.first().map_or(0, |piece| piece.start)
     }
 
-    fn is_from_context(&self) -> bool {
-        matches!(
+    fn is_worth_learning(&self) -> bool {
+        let is_from_context = matches!(
             self.span.rule.method,
             Method::Custom | Method::Place | Method::Field
-        )
+        );
+        is_from_context && !self.span.is_unlabelled
     }
 }
 
-/// Makes a stand-in for a JSON number a valid number.
 fn keep_number(mut mask: Vec<u8>) -> Vec<u8> {
     for (index, byte) in mask.iter_mut().enumerate() {
         if *byte == b'*' || (index == 0 && *byte == b'0') {
@@ -82,10 +74,10 @@ fn keep_number(mut mask: Vec<u8>) -> Vec<u8> {
     mask
 }
 
-/// Adds the findings of another view that the first one has missed.
+/// Adds the findings of the other view, except those that differ only by the remains of codes
+/// such as `3D`.
 fn merge(found: &mut Vec<Finding>, others: Vec<Finding>) {
-    /// The value in the other view may have the remains of codes: `3D` before it and `=` after.
-    const REMAINS: usize = 3;
+    const LONGEST_CODE_REMAINS: usize = 3;
     let known: Vec<Range<usize>> = found
         .iter()
         .flat_map(|finding| finding.pieces.iter().cloned())
@@ -99,14 +91,13 @@ fn merge(found: &mut Vec<Finding>, others: Vec<Finding>) {
     found.extend(others.into_iter().filter(|finding| {
         let length: usize = finding.pieces.iter().map(Range::len).sum();
         let missed = missed(finding);
-        missed == length || missed > REMAINS
+        missed == length || missed > LONGEST_CODE_REMAINS
     }));
     if found.len() > before {
         found.sort_by_key(Finding::start);
     }
 }
 
-/// Counts the bytes of `piece` that lie in the sorted `ranges`.
 fn covered(ranges: &[Range<usize>], piece: &Range<usize>) -> usize {
     let first = ranges.partition_point(|range| range.end <= piece.start);
     let near = ranges.iter().skip(first);
@@ -115,18 +106,16 @@ fn covered(ranges: &[Range<usize>], piece: &Range<usize>) -> usize {
         .sum()
 }
 
-/// Finds and replaces secrets.
 pub(crate) struct Engine {
     detector: Detector,
     masker: Masker,
-    known: Option<Known>,
+    known: Known,
     allowed: Vec<Vec<u8>>,
     disabled: Vec<Kind>,
     filter: Filter,
 }
 
 impl Engine {
-    /// Creates an engine without a dictionary.
     pub(crate) fn new(
         detector: Detector,
         masker: Masker,
@@ -136,65 +125,53 @@ impl Engine {
         Self {
             detector,
             masker,
-            known: None,
+            known: Known::default(),
             allowed,
             disabled,
             filter: Filter::default(),
         }
     }
 
-    /// Sets which records are shown; the secrets are still learnt from all of them.
     pub(crate) fn set_filter(&mut self, filter: Filter) {
         self.filter = filter;
     }
 
-    /// The filter.
     pub(crate) fn filter(&self) -> &Filter {
         &self.filter
     }
 
-    /// Sets the dictionary of the values that are hidden wherever they occur.
     pub(crate) fn set_known(&mut self, collector: Collector) {
-        self.known = Some(Known::new(collector));
+        self.known = Known::new(collector);
     }
 
-    /// The masker.
     pub(crate) fn masker(&self) -> &Masker {
         &self.masker
     }
 
-    /// Finds secrets in one record.
     pub(crate) fn find(&self, record: &[u8], layout: Layout) -> Vec<Finding> {
         let start = layout.prefix.length(record);
         if layout.format == Format::Json && layout.prefix == Prefix::DockerJson {
             return self.find_in_docker(record, start);
         }
-        let mut found = Vec::new();
         if layout.format == Format::Json
-            && let Some(values) = json::values(record.tail(start))
+            && let Some(values) = json::values(record.tail(start), |name| {
+                is_not_logger(&name) && self.detector.is_sensitive(name)
+            })
         {
-            for value in values {
-                self.find_in_json(record, &value.shifted(start), &mut found);
-            }
-            return found;
+            let find = |value: &json::Value| self.find_in_json(record, &value.shifted(start));
+            return values.iter().flat_map(find).collect();
         }
         let header = match layout.format {
             Format::Text => Header::parse(record.tail(start)),
             Format::Json | Format::Plain => None,
         };
-        let body = start + header.map_or(0, |header| header.body);
-        let raw = record.tail(body);
-        let view = View::new(raw, body, layout.prefix);
-        found = self.collect(&view, None, false);
-        if let Some(other) = view.without_letter(raw) {
-            merge(&mut found, self.collect(&other, None, false));
-        }
-        found
+        let message = start + header.map_or(0, |header| header.message_start);
+        let view = View::new(record.tail(message), message, layout.prefix);
+        self.find_in_view(&view, None, false)
     }
 
-    /// Finds secrets in a JSON record that Docker has put inside a string of its own JSON.
     fn find_in_docker(&self, record: &[u8], start: usize) -> Vec<Finding> {
-        let view = View::shell(record.tail(start), start, Prefix::DockerJson);
+        let view = View::without_prefixes(record.tail(start), start, Prefix::DockerJson);
         let layout = Layout {
             format: Format::Json,
             prefix: Prefix::None,
@@ -207,33 +184,38 @@ impl Engine {
         found
     }
 
-    fn find_in_json(&self, record: &[u8], value: &json::Value, found: &mut Vec<Finding>) {
-        let raw = record.cut(value.range.start, value.range.end);
-        let name = record.cut(value.name.start, value.name.end);
-        // The logger of the record, not the name of a person.
-        let name = Some(name).filter(|&name| name != b"name");
-        let is_sensitive = || name.is_some_and(|name| self.detector.is_sensitive(name));
-        if !value.is_string && !is_sensitive() {
-            return;
+    fn find_in_json(&self, record: &[u8], value: &json::Value) -> Vec<Finding> {
+        if !value.is_quoted && value.secret_name.is_none() {
+            return Vec::new();
         }
-        let quoted = !value.is_string;
-        let view = View::from_json(raw, value.range.start);
-        let mut here = self.collect(&view, name, quoted);
-        if let Some(other) = view.without_letter(raw) {
-            merge(&mut here, self.collect(&other, name, quoted));
-        }
-        found.append(&mut here);
+        let name = value.secret_name.as_ref().or(value.header.as_ref());
+        let name = name.unwrap_or(&value.name);
+        let name = Some(record.cut(name.start, name.end)).filter(is_not_logger);
+        let raw = record.cut(value.content.start, value.content.end);
+        let view = View::from_json(raw, value.content.start);
+        self.find_in_view(&view, name, !value.is_quoted)
     }
 
-    fn collect(&self, view: &View<'_>, name: Option<&[u8]>, quoted: bool) -> Vec<Finding> {
+    fn find_in_view(
+        &self,
+        view: &View<'_>,
+        name: Option<&[u8]>,
+        needs_quotes: bool,
+    ) -> Vec<Finding> {
+        let mut found = self.collect(view, name, needs_quotes);
+        if let Some(other) = view.without_quoted_printable() {
+            merge(&mut found, self.collect(&other, name, needs_quotes));
+        }
+        found
+    }
+
+    fn collect(&self, view: &View<'_>, name: Option<&[u8]>, needs_quotes: bool) -> Vec<Finding> {
         let mut found = Vec::new();
         let mut spans = self.detector.detect_in(view, name);
-        if let Some(known) = &self.known {
-            known.extend(view.text(), &mut spans);
-        }
+        self.known.extend(view.text(), &mut spans);
         for mut span in spans {
             let value = view.text().cut(span.range.start, span.range.end).to_vec();
-            if let Some(kind) = self.known.as_ref().and_then(|known| known.kind(&value)) {
+            if let Some(kind) = self.known.kind(&value) {
                 span.kind = span.kind.min(kind);
             }
             if self.disabled.contains(&span.kind) || self.allowed.contains(&value) {
@@ -244,26 +226,22 @@ impl Engine {
                 span,
                 value,
                 pieces,
-                quoted,
+                needs_quotes,
             });
         }
         found
     }
 
-    /// Remembers the secrets of the block that were recognised by their context.
     pub(crate) fn learn(&self, block: &Block, layout: Layout, collector: &mut Collector) {
         for (_, record) in Records::new(&block.data, layout) {
             for finding in self.find(record, layout) {
-                if finding.is_from_context() && !finding.span.plain {
+                if finding.is_worth_learning() {
                     collector.add(&finding.value, finding.span.kind);
                 }
             }
         }
     }
 
-    /// Appends the record to `output` with masks in place of secrets.
-    ///
-    /// Only the part inside `core` is written.
     pub(crate) fn write(
         &self,
         record: &[u8],
@@ -292,21 +270,22 @@ impl Engine {
         output.extend_from_slice(record.cut(done, core.end));
     }
 
-    /// Number of values in the dictionary.
     pub(crate) fn known_count(&self) -> usize {
-        self.known.as_ref().map_or(0, Known::len)
+        self.known.len()
     }
 
-    /// Tells whether the dictionary has no room for new values.
-    pub(crate) fn is_full(&self) -> bool {
-        self.known.as_ref().is_some_and(Known::is_full)
+    pub(crate) fn is_dictionary_full(&self) -> bool {
+        self.known.is_full()
     }
 
-    /// Returns the masks for all pieces of the value.
-    ///
-    /// A label takes the place of the first piece, the others disappear.
+    /// Returns a mask for every piece; a label takes the place of the first one, the others
+    /// disappear.
     fn masks(&self, record: &[u8], finding: &Finding) -> Vec<(Range<usize>, Vec<u8>)> {
-        let Span { kind, plain, .. } = finding.span;
+        let Span {
+            kind,
+            is_unlabelled,
+            ..
+        } = finding.span;
         let mut offset = 0;
         let mut masks = Vec::with_capacity(finding.pieces.len());
         for piece in &finding.pieces {
@@ -314,19 +293,21 @@ impl Engine {
             let mask = match (self.masker.mode(), offset) {
                 (Mode::SameLength, _) => {
                     let mask = self.masker.same_length(kind, &finding.value, raw, offset);
-                    if finding.quoted {
+                    if finding.needs_quotes {
                         keep_number(mask)
                     } else {
                         mask
                     }
                 }
-                (_, 0) if finding.quoted => [
+                (_, 0) if finding.needs_quotes => [
                     b"\"",
-                    self.masker.mask(kind, &finding.value, plain).as_slice(),
+                    self.masker
+                        .mask(kind, &finding.value, is_unlabelled)
+                        .as_slice(),
                     b"\"",
                 ]
                 .concat(),
-                (_, 0) => self.masker.mask(kind, &finding.value, plain),
+                (_, 0) => self.masker.mask(kind, &finding.value, is_unlabelled),
                 _ => Vec::new(),
             };
             offset += raw.len();
@@ -335,7 +316,6 @@ impl Engine {
         masks
     }
 
-    /// Passes every chosen record that belongs to the block and its secrets to `visit`.
     pub(crate) fn visit(
         &self,
         block: &Block,
@@ -344,8 +324,7 @@ impl Engine {
     ) {
         for part in self.parts(block, layout) {
             let mut findings = self.find(part.record, layout);
-            if self.filter.has_expression()
-                && self.masked(&part, &findings, &mut Vec::new()).is_none()
+            if self.filter.needs_text() && !self.write_if_wanted(&part, &findings, &mut Vec::new())
             {
                 continue;
             }
@@ -364,7 +343,7 @@ impl Engine {
         let mut output = Vec::with_capacity(block.core.len() + block.core.len() / 8);
         for part in self.parts(block, layout) {
             let mut findings = self.find(part.record, layout);
-            if self.masked(&part, &findings, &mut output).is_some() {
+            if self.write_if_wanted(&part, &findings, &mut output) {
                 findings.retain(|finding| part.core.contains(&finding.start()));
                 visit(part.start, &findings);
             }
@@ -372,7 +351,6 @@ impl Engine {
         output
     }
 
-    /// Cleans the block and remembers its secrets for the text that follows.
     pub(crate) fn clean_and_learn(&mut self, block: &Block, layout: Layout) -> Vec<u8> {
         let mut output = Vec::with_capacity(block.core.len() + block.core.len() / 8);
         for (start, record) in Records::new(&block.data, layout) {
@@ -384,53 +362,149 @@ impl Engine {
                 findings = self.find(record, layout);
             }
             if self.is_chosen(&part, layout) {
-                self.masked(&part, &findings, &mut output);
+                self.write_if_wanted(&part, &findings, &mut output);
             }
         }
         output
     }
 
-    /// Adds the secrets recognised by context to the dictionary; returns whether any is new.
     fn remember(&mut self, findings: &[Finding]) -> bool {
-        let known = self.known.get_or_insert_default();
         let mut is_new = false;
         for finding in findings {
-            if finding.is_from_context() && !finding.span.plain {
-                is_new |= known.add(&finding.value, finding.span.kind);
+            if finding.is_worth_learning() {
+                is_new |= self.known.add(&finding.value, finding.span.kind);
             }
         }
         is_new
     }
 
-    /// Iterates over the records that belong to the block and pass the filter by their fields.
     fn parts<'a>(&'a self, block: &'a Block, layout: Layout) -> impl Iterator<Item = Part<'a>> {
         Records::new(&block.data, layout)
             .filter_map(|(start, record)| Part::new(block, start, record))
             .filter(move |part| self.is_chosen(part, layout))
     }
 
-    /// A part of a long record has no fields: it is never lost, unlike a text before all records.
     fn is_chosen(&self, part: &Part<'_>, layout: Layout) -> bool {
-        let accepted = self.filter.accepts(part.record, layout);
-        accepted.unwrap_or(layout.format != Format::Plain && part.core.start > 0)
+        if !self.filter.needs_fields() {
+            return true;
+        }
+        match Entry::read(part.record, layout) {
+            Some(entry) => self.filter.accepts(&entry),
+            None => layout.format != Format::Plain && part.continues_a_record(),
+        }
     }
 
-    /// Appends the masked record to `output`, or returns `None` if the filter does not want it.
-    fn masked(&self, part: &Part<'_>, findings: &[Finding], output: &mut Vec<u8>) -> Option<()> {
+    fn write_if_wanted(&self, part: &Part<'_>, findings: &[Finding], output: &mut Vec<u8>) -> bool {
         let length = output.len();
         self.write(part.record, findings, &part.core, output);
-        let is_wanted = self.filter.finds(output.tail(length));
+        let is_wanted = self.filter.matches_text(output.tail(length));
         if !is_wanted {
             output.truncate(length);
         }
-        is_wanted.then_some(())
+        is_wanted
     }
 
-    /// Cleans a short text, for example a line typed by the user.
     pub(crate) fn clean_text(&self, text: &[u8]) -> (Vec<u8>, Vec<Finding>) {
         let findings = self.find(text, Layout::detect(text));
         let mut output = Vec::new();
         self.write(text, &findings, &(0..text.len()), &mut output);
         (output, findings)
+    }
+}
+
+fn is_not_logger(name: &&[u8]) -> bool {
+    *name != b"name"
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::{Args, Command, FromArgMatches};
+
+    use super::*;
+    use crate::config::Settings;
+    use crate::detect::Rule;
+    use crate::filter::FilterOptions;
+    use crate::mask::Key;
+
+    fn engine() -> Engine {
+        let key = Key::random().unwrap();
+        Settings::default().engine(Mode::Redact, &key).unwrap()
+    }
+
+    fn finding(piece: Range<usize>) -> Finding {
+        Finding {
+            span: Span {
+                range: piece.clone(),
+                kind: Kind::Token,
+                rule: Rule::new(Method::Field, "token"),
+                is_unlabelled: false,
+            },
+            value: Vec::new(),
+            pieces: vec![piece],
+            needs_quotes: false,
+        }
+    }
+
+    #[test]
+    fn records_that_are_not_read_as_json_are_masked_as_text() {
+        let secret = r#"{"password": "hunter2"}"#;
+        let deep = format!("{{\"a\": {}{secret}{}}}", "[".repeat(200), "]".repeat(200));
+        let broken = r#"{"password": "hunter2""#.to_owned();
+        let layout = Layout {
+            format: Format::Json,
+            prefix: Prefix::None,
+        };
+        for record in [deep, broken] {
+            let bytes = record.as_bytes();
+            assert_eq!(json::values(bytes, |_| false), None);
+            let engine = engine();
+            let mut output = Vec::new();
+            let findings = engine.find(bytes, layout);
+            engine.write(bytes, &findings, &(0..bytes.len()), &mut output);
+            let expected = record.replace("hunter2", "[PASSWORD]");
+            assert_eq!(String::from_utf8(output).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn remains_of_codes_are_not_findings() {
+        let merged = |other: Range<usize>| {
+            let mut found = vec![finding(10..20)];
+            merge(&mut found, vec![finding(other)]);
+            found.iter().map(Finding::start).collect::<Vec<usize>>()
+        };
+        assert_eq!(merged(7..20), [10]);
+        assert_eq!(merged(6..20), [6, 10]);
+        assert_eq!(merged(30..32), [10, 30]);
+    }
+
+    fn chosen_errors(text: &str, core: Range<usize>) -> String {
+        let command = FilterOptions::augment_args(Command::new("olc"));
+        let arguments = command.get_matches_from(["olc", "--level", "error"]);
+        let options = FilterOptions::from_arg_matches(&arguments).unwrap();
+        let mut engine = engine();
+        engine.set_filter(Filter::new(&options, None).unwrap());
+        let block = Block {
+            data: text.as_bytes().to_vec(),
+            core,
+            offset: 0,
+        };
+        let layout = Layout {
+            format: Format::Text,
+            prefix: Prefix::None,
+        };
+        String::from_utf8(engine.clean(&block, layout, |_, _| {})).unwrap()
+    }
+
+    #[test]
+    fn the_rest_of_a_long_record_is_not_lost() {
+        let text = "beginning\nrest\n";
+        assert_eq!(chosen_errors(text, 10..text.len()), "rest\n");
+    }
+
+    #[test]
+    fn text_before_all_records_is_not_chosen() {
+        let text = "banner\n2026-12-22 16:05:02,100 27 ERROR db odoo.x: Failed\n";
+        assert_eq!(chosen_errors(text, 0..text.len()), &text[7..]);
     }
 }

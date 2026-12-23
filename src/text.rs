@@ -9,37 +9,28 @@ use memchr::{memchr, memrchr};
 use crate::cutter::{MARGIN, RECORD_LIMIT};
 use crate::engine::Block;
 use crate::error::{Error, Result};
-use crate::record::{Format, Layout, next_record};
+use crate::record::{Format, Layout, RECORD_START_LIMIT, next_record};
 
-/// Size of a block.
 pub(crate) const BLOCK: usize = 2 << 20;
-/// How much is read at a time while looking for a border.
 const STEP: u64 = 64 << 10;
 
-/// The first `size` bytes of a log, divided into blocks between records.
 #[derive(Clone, Copy)]
 pub(crate) struct Text<'a> {
-    /// Path for messages.
     pub(crate) path: &'a Path,
-    /// The file.
     pub(crate) file: &'a File,
-    /// How the log is written.
     pub(crate) layout: Layout,
-    /// Everything after these bytes is ignored.
     pub(crate) size: u64,
 }
 
-/// A place between two blocks.
 #[derive(Clone, Copy)]
 pub(crate) struct Border {
-    /// The place.
     pub(crate) offset: u64,
-    /// The border is inside a record.
-    soft: bool,
+    is_inside_record: bool,
 }
 
 impl Text<'_> {
-    /// Reads the block with this number; its size does not depend on the other blocks.
+    /// Reads the records that start in the block with this number; one over the limit is cut
+    /// between lines.
     pub(crate) fn block(&self, index: usize) -> Result<Block> {
         let start = self.border((index * BLOCK) as u64)?;
         let end = self.border(((index + 1) * BLOCK) as u64)?;
@@ -50,9 +41,15 @@ impl Text<'_> {
                 offset: end.offset,
             });
         }
-        let margin = |border: Border| if border.soft { MARGIN as u64 } else { 0 };
-        let from = start.offset.saturating_sub(margin(start));
-        let to = (end.offset + margin(end)).min(self.size);
+        let context = |border: Border| {
+            if border.is_inside_record {
+                MARGIN as u64
+            } else {
+                0
+            }
+        };
+        let from = start.offset.saturating_sub(context(start));
+        let to = (end.offset + context(end)).min(self.size);
         let data = self.read(from, to)?;
         let offset = |place: u64| usize::try_from(place - from).unwrap_or(usize::MAX);
         Ok(Block {
@@ -62,23 +59,22 @@ impl Text<'_> {
         })
     }
 
-    /// Finds the first border between records at or after `from`.
     pub(crate) fn border(&self, from: u64) -> Result<Border> {
         if from == 0 || from >= self.size {
             return Ok(Border {
                 offset: from.min(self.size),
-                soft: false,
+                is_inside_record: false,
             });
         }
         let mut line_break = None;
         let mut position = from - 1;
         while position < self.size && position < from + RECORD_LIMIT as u64 {
-            // The end of the step overlaps with the next one, so that no header is cut.
-            let data = self.read(position, (position + STEP + 1024).min(self.size))?;
+            let overlap = RECORD_START_LIMIT as u64;
+            let data = self.read(position, (position + STEP + overlap).min(self.size))?;
             if let Some(found) = next_record(&data, 0, self.layout) {
                 return Ok(Border {
                     offset: position + found as u64,
-                    soft: false,
+                    is_inside_record: false,
                 });
             }
             let found = memchr(b'\n', &data).map(|found| position + found as u64 + 1);
@@ -91,20 +87,21 @@ impl Text<'_> {
         if position >= self.size {
             return Ok(Border {
                 offset: self.size,
-                soft: false,
+                is_inside_record: false,
             });
         }
         line_break
-            .map(|offset| Border { offset, soft: true })
+            .map(|offset| Border {
+                offset,
+                is_inside_record: true,
+            })
             .ok_or_else(|| too_long(self.path))
     }
 
-    /// Finds the start of the last record, which may be incomplete, or 0.
-    ///
-    /// The lines of other formats than the text one are complete by themselves.
-    pub(crate) fn last_record(&self) -> Result<u64> {
+    /// Finds where the complete records end; the last text record may still be incomplete.
+    pub(crate) fn complete_records_end(&self) -> Result<u64> {
         if self.layout.format != Format::Text {
-            return self.last_line();
+            return self.complete_lines_end();
         }
         self.find_last(|data| {
             let mut last = None;
@@ -115,12 +112,10 @@ impl Text<'_> {
         })
     }
 
-    /// Finds the end of the last complete line, or 0.
-    pub(crate) fn last_line(&self) -> Result<u64> {
+    pub(crate) fn complete_lines_end(&self) -> Result<u64> {
         self.find_last(|data| memrchr(b'\n', data).map(|found| found + 1))
     }
 
-    /// Applies `find` to a longer and longer end of the text until it finds something.
     fn find_last(&self, find: impl Fn(&[u8]) -> Option<usize>) -> Result<u64> {
         let mut length = STEP;
         loop {
@@ -146,10 +141,117 @@ impl Text<'_> {
     }
 }
 
-/// The error about a line that cannot be processed safely.
 pub(crate) fn too_long(path: &Path) -> Error {
     let path = path.display();
     Error::Invalid(format!(
         "{path}: рядок довший за допустимий, лог не оброблено"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::prefix::Prefix;
+
+    const HEADER: &[u8] = b"2026-12-22 16:26:04,108 34 INFO db a.b: one\n";
+    const LAYOUT: Layout = Layout {
+        format: Format::Text,
+        prefix: Prefix::None,
+    };
+
+    struct Sample {
+        path: PathBuf,
+        file: File,
+    }
+
+    impl Sample {
+        fn new(name: &str, parts: &[(u64, &[u8])], size: u64) -> Self {
+            let name = format!("olc-text-{name}-{}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            let options = File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&path);
+            let file = options.unwrap();
+            for (offset, part) in parts {
+                file.write_all_at(part, *offset).unwrap();
+            }
+            file.set_len(size).unwrap();
+            Self { path, file }
+        }
+
+        fn text(&self) -> Text<'_> {
+            Text {
+                path: &self.path,
+                file: &self.file,
+                layout: LAYOUT,
+                size: self.file.metadata().unwrap().len(),
+            }
+        }
+    }
+
+    impl Drop for Sample {
+        fn drop(&mut self) {
+            fs::remove_file(&self.path).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_header_on_the_edge_of_a_step_is_found() {
+        let from = BLOCK as u64;
+        for place in from + STEP - 2..=from + STEP + 1 {
+            let record = [b"\n", HEADER].concat();
+            let sample = Sample::new("edge", &[(place - 1, &record)], 2 * from);
+            assert_eq!(sample.text().border(from).unwrap().offset, place);
+        }
+    }
+
+    #[test]
+    fn a_record_over_the_limit_is_cut_between_lines() {
+        let line = "x".repeat(999) + "\n";
+        let data = [HEADER, line.repeat(75_000).as_bytes()].concat();
+        assert!(data.len() > RECORD_LIMIT);
+        let sample = Sample::new("long-record", &[(0, &data)], data.len() as u64);
+        let text = sample.text();
+        let border = text.border(1).unwrap();
+        assert_eq!(border.offset, HEADER.len() as u64);
+        assert!(border.is_inside_record);
+        assert_eq!(text.block(1).unwrap().core.start, MARGIN);
+        let mut joined = Vec::new();
+        for index in 0.. {
+            let block = text.block(index).unwrap();
+            joined.extend_from_slice(&block.data[block.core]);
+            if joined.len() >= data.len() {
+                break;
+            }
+            assert!(joined.ends_with(b"\n"));
+        }
+        assert!(joined == data);
+    }
+
+    #[test]
+    fn a_line_over_the_limit_is_an_error() {
+        let size = RECORD_LIMIT as u64 + STEP;
+        let sample = Sample::new("long-line", &[], size);
+        assert_eq!(sample.text().border(1).unwrap().offset, size);
+        sample.file.set_len(size + 1).unwrap();
+        assert!(sample.text().border(1).is_err());
+    }
+
+    #[test]
+    fn the_last_record_is_found_behind_many_steps() {
+        let records = HEADER.repeat(2);
+        let start = HEADER.len() as u64;
+        let sample = Sample::new("last", &[(0, &records)], start + 5 * STEP);
+        let find = || sample.text().complete_records_end().unwrap();
+        assert_eq!(find(), start);
+        let size = start + RECORD_LIMIT as u64 + 1;
+        sample.file.set_len(size).unwrap();
+        assert_eq!(find(), 0);
+    }
 }

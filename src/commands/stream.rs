@@ -6,24 +6,19 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 
-use super::{check_filter, clean_blocks, key, learn, open, warn_full};
+use super::{check_filter, clean_blocks, key, learn, warn_full};
 use crate::bytes::count_lines;
 use crate::cli::{ReadOptions, RuleOptions, choose_mode};
-use crate::config::Settings;
 use crate::cutter::Cutter;
 use crate::engine::{Block, Engine};
 use crate::error::{Error, Result};
 use crate::feed::{Event, Feed, Follower, Pipe, Reading};
 use crate::filter::{Filter, FilterOptions};
 use crate::mask::Mode;
-use crate::record::{Format, Layout};
-use crate::source::SAMPLE;
+use crate::record::{Format, Layout, SAMPLE_LINES};
+use crate::source::{SAMPLE, Source};
 use crate::text::too_long;
 
-/// The layout is looked for in this number of lines.
-const LINES: usize = 1000;
-
-/// Options of the command.
 #[derive(Debug, Args)]
 pub(crate) struct Options {
     /// Лог; без нього або з "-" читається стандартний вхід
@@ -50,12 +45,8 @@ pub(crate) struct Options {
     read: ReadOptions,
 }
 
-/// Runs the command.
 pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
-    let settings = Settings::load(
-        options.rules.config.as_deref(),
-        options.rules.known_values.as_deref(),
-    )?;
+    let settings = options.rules.settings()?;
     let filter = Filter::new(&options.filter, settings.zone.as_ref())?;
     let mode = choose_mode(options.mode, settings.mode);
     let engine = settings.engine(mode, &key(options.key_file.as_deref())?)?;
@@ -64,12 +55,11 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
         .as_deref()
         .filter(|path| *path != Path::new("-"));
     match file {
-        Some(path) if !is_pipe(path) => stream_file(options, engine, filter, output),
-        _ => stream_pipe(options, engine, filter, output),
+        Some(path) if !is_pipe(path) => stream_file(options, path, engine, filter, output),
+        _ => stream_pipe(options, file, engine, filter, output),
     }
 }
 
-/// Tells whether this is a named pipe or `/dev/stdin`, which cannot be read twice.
 fn is_pipe(path: &Path) -> bool {
     path.metadata()
         .is_ok_and(|data| !data.is_file() && !data.is_dir())
@@ -77,14 +67,13 @@ fn is_pipe(path: &Path) -> bool {
 
 fn stream_file(
     options: &Options,
+    path: &Path,
     mut engine: Engine,
     filter: Filter,
     output: &mut dyn Write,
 ) -> Result<()> {
-    let sources = open(options.file.as_slice(), &options.read, &Filter::default())?;
-    let Some(mut source) = sources.into_iter().next() else {
-        return Ok(());
-    };
+    let mut source = Source::open(path)?;
+    source.layout = options.read.layout(source.layout);
     if options.follow && source.packing.is_some() {
         let path = source.path.display();
         return Err(Error::Invalid(format!(
@@ -106,22 +95,23 @@ fn stream_file(
             .and_then(|()| Ok(output.flush()?));
         }
     }
-    let mut stream = Stream::new(engine, source.layout, &source.path, output);
     if options.follow {
-        stream.is_decided = options.read.format.is_some() || source.layout.format != Format::Plain;
-        let start = source.range()?.start;
-        let path = source.path.clone();
-        return stream.run(&mut Follower::new(&path, source.into_file(), start)?);
+        let is_certain = options.read.format.is_some() || source.layout.format != Format::Plain;
+        let undecided = (!is_certain).then(Undecided::default);
+        let mut stream = Stream::new(engine, source.layout, undecided, path, output);
+        let start = source.chosen_bytes()?.start;
+        return stream.run(&mut Follower::new(path, source.into_file(), start)?);
     }
-    stream.is_decided = true;
+    let mut stream = Stream::new(engine, source.layout, None, path, output);
     stream.run(&mut Reading {
-        path: &source.path,
+        path,
         input: source.reader()?,
     })
 }
 
 fn stream_pipe(
     options: &Options,
+    path: Option<&Path>,
     mut engine: Engine,
     filter: Filter,
     output: &mut dyn Write,
@@ -134,10 +124,6 @@ fn stream_pipe(
     }
     engine.set_filter(filter);
     let stdin = Path::new("стандартний вхід");
-    let path = options
-        .file
-        .as_deref()
-        .filter(|path| *path != Path::new("-"));
     let mut feed = match path {
         Some(path) => Pipe::new(
             File::open(path).map_err(Error::file("відкрити", path))?,
@@ -145,42 +131,45 @@ fn stream_pipe(
         ),
         None => Pipe::new(io::stdin(), stdin),
     };
-    let mut layout = Layout::PLAIN;
-    if let Some(format) = options.read.format {
-        layout.format = format.into();
-    }
-    let mut stream = Stream::new(engine, layout, path.unwrap_or(stdin), output);
-    stream.forced = options.read.format.map(Format::from);
-    stream.run(&mut feed)
+    let layout = options.read.layout(Layout::PLAIN);
+    let undecided = Undecided {
+        chosen_format: options.read.format.map(Format::from),
+        lines_written: 0,
+    };
+    let path = path.unwrap_or(stdin);
+    Stream::new(engine, layout, Some(undecided), path, output).run(&mut feed)
 }
 
-/// A log that is masked while it is being read.
+#[derive(Default)]
+struct Undecided {
+    chosen_format: Option<Format>,
+    lines_written: usize,
+}
+
 struct Stream<'a> {
     engine: Engine,
     cutter: Cutter,
     path: PathBuf,
     output: &'a mut dyn Write,
-    /// The format given by the user.
-    forced: Option<Format>,
-    /// The layout is known and is not looked for any more.
-    is_decided: bool,
-    /// Lines that were passed on before the layout was recognised.
-    lines: usize,
-    /// The output does not end with a line break.
+    undecided: Option<Undecided>,
     is_line_open: bool,
     is_warned: bool,
 }
 
 impl<'a> Stream<'a> {
-    fn new(engine: Engine, layout: Layout, path: &Path, output: &'a mut dyn Write) -> Self {
+    fn new(
+        engine: Engine,
+        layout: Layout,
+        undecided: Option<Undecided>,
+        path: &Path,
+        output: &'a mut dyn Write,
+    ) -> Self {
         Self {
             engine,
             cutter: Cutter::new(layout),
             path: path.to_owned(),
             output,
-            forced: None,
-            is_decided: false,
-            lines: 0,
+            undecided,
             is_line_open: false,
             is_warned: false,
         }
@@ -194,7 +183,7 @@ impl<'a> Stream<'a> {
                     self.write_records()?;
                 }
                 Event::Silence => {
-                    let block = self.cutter.lines();
+                    let block = self.cutter.complete_lines();
                     self.write(block)?;
                 }
                 Event::Rotation => {
@@ -215,12 +204,9 @@ impl<'a> Stream<'a> {
         }
     }
 
-    /// Writes the records that are complete for sure.
     fn write_records(&mut self) -> Result<()> {
-        if !self.is_decided {
-            self.decide(false)?;
-        }
-        while self.is_decided {
+        self.decide(false)?;
+        while self.undecided.is_none() {
             let block = self.cutter.cut(1).map_err(|_| too_long(&self.path))?;
             if block.is_none() {
                 break;
@@ -230,23 +216,24 @@ impl<'a> Stream<'a> {
         Ok(())
     }
 
-    /// Recognises the layout if there is enough text for that.
     fn decide(&mut self, is_over: bool) -> Result<()> {
-        if self.is_decided {
+        let Some(undecided) = &self.undecided else {
             return Ok(());
-        }
+        };
         let text = self.cutter.pending();
         let found = Layout::detect(text);
-        let is_enough = self.lines + count_lines(text) >= LINES || text.len() >= SAMPLE;
-        self.is_decided = found.format != Format::Plain || is_enough || is_over;
-        if self.is_decided {
-            self.cutter.layout = Layout {
-                format: self.forced.unwrap_or(found.format),
-                prefix: found.prefix,
-            };
-            if self.cutter.layout.format == Format::Plain && !self.engine.filter().is_empty() {
-                return Err(super::no_records(&self.path));
-            }
+        let is_enough =
+            undecided.lines_written + count_lines(text) >= SAMPLE_LINES || text.len() >= SAMPLE;
+        if found.format == Format::Plain && !is_enough && !is_over {
+            return Ok(());
+        }
+        self.cutter.layout = Layout {
+            format: undecided.chosen_format.unwrap_or(found.format),
+            prefix: found.prefix,
+        };
+        self.undecided = None;
+        if self.cutter.layout.format == Format::Plain && !self.engine.filter().is_empty() {
+            return Err(super::no_records(&self.path));
         }
         Ok(())
     }
@@ -255,8 +242,8 @@ impl<'a> Stream<'a> {
         let Some(block) = block else {
             return Ok(());
         };
-        if !self.is_decided {
-            self.lines += count_lines(&block.data);
+        if let Some(undecided) = &mut self.undecided {
+            undecided.lines_written += count_lines(&block.data);
         }
         let text = self.engine.clean_and_learn(&block, self.cutter.layout);
         self.output.write_all(&text)?;
@@ -264,7 +251,7 @@ impl<'a> Stream<'a> {
         if let Some(last) = text.last() {
             self.is_line_open = *last != b'\n';
         }
-        if self.engine.is_full() && !self.is_warned {
+        if self.engine.is_dictionary_full() && !self.is_warned {
             warn_full(self.engine.known_count());
             self.is_warned = true;
         }

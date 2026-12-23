@@ -6,10 +6,8 @@ use regex::bytes::Regex;
 
 use crate::entry::{Entry, Topic};
 use crate::error::{Error, Result};
-use crate::record::Layout;
-use crate::time::{self, Edge};
+use crate::time::{self, Rounding};
 
-/// Options that choose records.
 #[derive(Debug, Default, Args)]
 #[command(next_help_heading = "Відбір записів")]
 pub(crate) struct FilterOptions {
@@ -42,7 +40,6 @@ pub(crate) struct FilterOptions {
     only: Vec<TopicName>,
 }
 
-/// Levels from the least serious one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
 enum Level {
     Debug,
@@ -52,7 +49,6 @@ enum Level {
     Critical,
 }
 
-/// Topics for the command line.
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum TopicName {
     /// HTTP-запити
@@ -79,12 +75,9 @@ impl From<TopicName> for Topic {
     }
 }
 
-/// Decides which records are shown.
 #[derive(Debug, Default)]
 pub(crate) struct Filter {
-    /// The earliest date of a record, in UTC.
     pub(crate) since: Option<String>,
-    /// The latest date of a record, in UTC.
     pub(crate) until: Option<String>,
     level: Option<Level>,
     databases: Vec<String>,
@@ -95,7 +88,6 @@ pub(crate) struct Filter {
 }
 
 impl Filter {
-    /// Checks the options. The time zone comes from the settings.
     pub(crate) fn new(options: &FilterOptions, zone: Option<&TimeZone>) -> Result<Self> {
         if options.tz.is_some() && options.since.is_none() && options.until.is_none() {
             let text = "--tz пояснює час у --since і --until, а їх не вказано";
@@ -106,11 +98,11 @@ impl Filter {
             None => zone.cloned().unwrap_or(TimeZone::UTC),
         };
         let now = time::now();
-        let moment = |text: &Option<String>, edge| {
+        let moment = |text: &Option<String>, rounding| {
             let Some(text) = text else {
                 return Ok(None);
             };
-            let found = time::moment(text, now, &zone, edge);
+            let found = time::moment(text, now, &zone, rounding);
             found.map(Some).ok_or_else(|| {
                 Error::Invalid(format!(
                     "незрозумілий час \"{text}\"; приклади: \"2026-12-22 16:05\", 16:05, 15m, 2h, 3d"
@@ -119,8 +111,8 @@ impl Filter {
         };
         let grep = options.grep.as_deref().map(Regex::new).transpose();
         Ok(Self {
-            since: moment(&options.since, Edge::First)?,
-            until: moment(&options.until, Edge::Last)?,
+            since: moment(&options.since, Rounding::Down)?,
+            until: moment(&options.until, Rounding::Up)?,
             level: options.level,
             databases: options.db.clone(),
             loggers: options.logger.clone(),
@@ -130,7 +122,6 @@ impl Filter {
         })
     }
 
-    /// Describes the chosen time the way the log shows it.
     pub(crate) fn period(&self) -> Option<String> {
         match (&self.since, &self.until) {
             (None, None) => None,
@@ -140,12 +131,11 @@ impl Filter {
         }
     }
 
-    /// Tells whether every record is accepted.
     pub(crate) fn is_empty(&self) -> bool {
-        self.grep.is_none() && !self.needs_fields()
+        !self.needs_text() && !self.needs_fields()
     }
 
-    fn needs_fields(&self) -> bool {
+    pub(crate) fn needs_fields(&self) -> bool {
         self.since.is_some()
             || self.until.is_some()
             || self.level.is_some()
@@ -155,25 +145,17 @@ impl Filter {
             || !self.topics.is_empty()
     }
 
-    /// Checks the fields of the record; `None` means that the record has no fields to check.
-    pub(crate) fn accepts(&self, record: &[u8], layout: Layout) -> Option<bool> {
-        if !self.needs_fields() {
-            return Some(true);
-        }
-        let entry = Entry::read(record, layout)?;
+    pub(crate) fn accepts(&self, entry: &Entry<'_>) -> bool {
         let is_listed = |list: &[String], value: &str| {
             list.is_empty() || list.iter().any(|listed| listed == value)
         };
-        Some(
-            is_after(&entry.stamp, self.since.as_deref())
-                && is_before(&entry.stamp, self.until.as_deref())
-                && self.level.is_none_or(|least| level(&entry.level) >= least)
-                && is_listed(&self.databases, &entry.database)
-                && is_listed(&self.pids, &entry.pid)
-                && self.is_chosen_logger(&entry.logger)
-                && (self.topics.is_empty()
-                    || self.topics.iter().any(|topic| topic.matches(&entry))),
-        )
+        is_after(&entry.stamp, self.since.as_deref())
+            && is_before(&entry.stamp, self.until.as_deref())
+            && self.level.is_none_or(|least| level(&entry.level) >= least)
+            && is_listed(&self.databases, &entry.database)
+            && is_listed(&self.pids, &entry.pid)
+            && self.is_chosen_logger(&entry.logger)
+            && (self.topics.is_empty() || self.topics.iter().any(|topic| topic.matches(entry)))
     }
 
     fn is_chosen_logger(&self, logger: &str) -> bool {
@@ -184,30 +166,25 @@ impl Filter {
         self.loggers.is_empty() || self.loggers.iter().any(is_inside)
     }
 
-    /// Looks for the expression in a masked record.
-    pub(crate) fn finds(&self, masked: &[u8]) -> bool {
+    pub(crate) fn matches_text(&self, masked: &[u8]) -> bool {
         self.grep
             .as_ref()
             .is_none_or(|pattern| pattern.is_match(masked))
     }
 
-    /// Tells whether [`Filter::finds`] needs the masked text.
-    pub(crate) fn has_expression(&self) -> bool {
+    pub(crate) fn needs_text(&self) -> bool {
         self.grep.is_some()
     }
 }
 
-/// Tells whether the date is not earlier than the moment.
 pub(crate) fn is_after(stamp: &str, since: Option<&str>) -> bool {
     since.is_none_or(|since| stamp >= since)
 }
 
-/// Tells whether the date is not later than the moment.
 pub(crate) fn is_before(stamp: &str, until: Option<&str>) -> bool {
     until.is_none_or(|until| stamp <= until)
 }
 
-/// Odoo has its own levels, for example `RUNBOT`: they are as important as `INFO`.
 fn level(name: &str) -> Level {
     match name {
         "DEBUG" => Level::Debug,
@@ -221,6 +198,7 @@ fn level(name: &str) -> Level {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::record::Layout;
 
     const RECORD: &str = "2026-12-22 16:26:04,108 34 WARNING odoo18 odoo.addons.sale.models.x: Hi";
 
@@ -229,7 +207,13 @@ mod tests {
         change(&mut options);
         let filter = Filter::new(&options, None).unwrap();
         let record = RECORD.as_bytes();
-        filter.accepts(record, Layout::detect(record)).unwrap()
+        let entry = Entry::read(record, Layout::detect(record)).unwrap();
+        filter.accepts(&entry)
+    }
+
+    #[test]
+    fn own_levels_of_odoo_are_as_important_as_info() {
+        assert_eq!(level("RUNBOT"), Level::Info);
     }
 
     #[test]

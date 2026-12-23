@@ -8,51 +8,52 @@
 )]
 
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 pub const LOGS: [&str; 3] = ["odoo17.log", "odoo20.log", "odoo20-json.log"];
 
-/// An empty directory for the files of one test.
-pub struct Folder(pub PathBuf);
+pub struct TestFolder {
+    pub path: PathBuf,
+}
 
-impl Folder {
+impl TestFolder {
     pub fn new(name: &str) -> Self {
         let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
         if path.exists() {
             fs::remove_dir_all(&path).unwrap();
         }
         fs::create_dir_all(&path).unwrap();
-        Self(path)
+        Self { path }
     }
 
-    pub fn path(&self, name: &str) -> String {
-        self.0.join(name).to_str().unwrap().to_owned()
+    pub fn path_of(&self, name: &str) -> String {
+        self.path.join(name).to_str().unwrap().to_owned()
     }
 
     pub fn write(&self, name: &str, text: &str) -> String {
-        fs::write(self.0.join(name), text).unwrap();
-        self.path(name)
+        fs::write(self.path.join(name), text).unwrap();
+        self.path_of(name)
     }
 
     pub fn read(&self, name: &str) -> String {
-        fs::read_to_string(self.0.join(name)).unwrap()
+        fs::read_to_string(self.path.join(name)).unwrap()
     }
 
-    /// Runs the program in this directory.
     pub fn run(&self, arguments: &[&str], input: &str) -> Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_olc"))
             .args(arguments)
-            .current_dir(&self.0)
+            .current_dir(&self.path)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
         let mut stdin = child.stdin.take().unwrap();
-        // The program may finish without reading its input.
-        let _ = stdin.write_all(input.as_bytes());
+        if let Err(error) = stdin.write_all(input.as_bytes()) {
+            assert_eq!(error.kind(), ErrorKind::BrokenPipe);
+        }
         drop(stdin);
         child.wait_with_output().unwrap()
     }

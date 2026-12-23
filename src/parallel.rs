@@ -7,43 +7,38 @@ use std::thread;
 
 use crate::error::Result;
 
-/// The jobs that nobody has taken yet.
 struct Jobs<I> {
     iterator: I,
     started: usize,
 }
 
-/// Which results are already used.
 struct Progress {
-    finished: usize,
-    stopped: bool,
+    used_results: usize,
+    is_stopped: bool,
 }
 
 struct Queue<I> {
     jobs: Mutex<Jobs<I>>,
     progress: Mutex<Progress>,
     changed: Condvar,
-    /// How far the started jobs may get ahead of the used results: this bounds the memory.
-    window: usize,
+    max_unused_results: usize,
 }
 
-/// Locks the mutex even if another thread has panicked.
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl<J, I: Iterator<Item = J>> Queue<I> {
-    /// Returns the next job with its number, or `None` when there is nothing left to do.
     fn take(&self) -> Option<(usize, J)> {
         let mut jobs = lock(&self.jobs);
-        let is_far = |progress: &mut Progress| {
-            !progress.stopped && jobs.started >= progress.finished + self.window
+        let is_too_far_ahead = |progress: &mut Progress| {
+            !progress.is_stopped && jobs.started >= progress.used_results + self.max_unused_results
         };
         let progress = self
             .changed
-            .wait_while(lock(&self.progress), is_far)
+            .wait_while(lock(&self.progress), is_too_far_ahead)
             .unwrap_or_else(PoisonError::into_inner);
-        if progress.stopped {
+        if progress.is_stopped {
             return None;
         }
         drop(progress);
@@ -60,13 +55,12 @@ impl<I> Queue<I> {
     }
 }
 
-/// Stops the others when its thread panics: they would wait for the missing result forever.
-struct Alarm<'a, I>(&'a Queue<I>);
+struct StopOnPanic<'a, I>(&'a Queue<I>);
 
-impl<I> Drop for Alarm<'_, I> {
+impl<I> Drop for StopOnPanic<'_, I> {
     fn drop(&mut self) {
         if thread::panicking() {
-            self.0.update(|progress| progress.stopped = true);
+            self.0.update(|progress| progress.is_stopped = true);
         }
     }
 }
@@ -86,11 +80,11 @@ pub(crate) fn in_order<J: Send, T: Send>(
             started: 0,
         }),
         progress: Mutex::new(Progress {
-            finished: 0,
-            stopped: false,
+            used_results: 0,
+            is_stopped: false,
         }),
         changed: Condvar::new(),
-        window: threads * 2,
+        max_unused_results: threads * 2,
     };
     let (sender, results) = sync_channel(threads);
     thread::scope(|scope| {
@@ -115,8 +109,8 @@ pub(crate) fn in_order<J: Send, T: Send>(
                 }
             }
             queue.update(|progress| {
-                progress.finished = next;
-                progress.stopped |= outcome.is_err();
+                progress.used_results = next;
+                progress.is_stopped |= outcome.is_err();
             });
         }
         outcome
@@ -128,7 +122,7 @@ fn worker<J, T, I: Iterator<Item = Result<J>>>(
     work: &impl Fn(J) -> Result<T>,
     sender: &SyncSender<(usize, Result<T>)>,
 ) {
-    let _alarm = Alarm(queue);
+    let _stop_on_panic = StopOnPanic(queue);
     while let Some((index, job)) = queue.take() {
         if sender.send((index, job.and_then(work))).is_err() {
             break;
@@ -138,6 +132,9 @@ fn worker<J, T, I: Iterator<Item = Result<J>>>(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
     use super::*;
     use crate::error::Error;
 
@@ -154,7 +151,9 @@ mod tests {
 
     #[test]
     fn the_first_error_stops_the_work() {
+        let calls = AtomicUsize::new(0);
         let work = |index| {
+            calls.fetch_add(1, Ordering::Relaxed);
             if index == 5 {
                 Err(Error::Invalid("five".to_owned()))
             } else {
@@ -168,6 +167,29 @@ mod tests {
         });
         assert!(result.is_err());
         assert_eq!(count, 5);
+        assert!(calls.into_inner() <= 5 + 2 * 4);
+    }
+
+    #[test]
+    fn jobs_do_not_run_far_ahead_of_the_results() {
+        let threads = 3;
+        let (started, used) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let jobs = (0..100).inspect(|_| {
+            let started = started.fetch_add(1, Ordering::SeqCst) + 1;
+            assert!(started <= used.load(Ordering::SeqCst) + 2 * threads);
+        });
+        let work = |index| {
+            if index == 0 {
+                thread::sleep(Duration::from_millis(50));
+            }
+            Ok(index)
+        };
+        let sink = |_| {
+            used.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        };
+        in_order(jobs.map(Ok), threads, work, sink).unwrap();
+        assert_eq!(used.into_inner(), 100);
     }
 
     #[test]

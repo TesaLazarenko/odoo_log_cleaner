@@ -9,9 +9,9 @@ use crate::cli::{RuleOptions, choose_mode};
 use crate::config::Settings;
 use crate::detect::CustomRule;
 use crate::error::{Error, Result};
+use crate::kind::Kind;
 use crate::mask::Key;
 
-/// Options of the command.
 #[derive(Debug, Args)]
 pub(crate) struct Options {
     #[command(subcommand)]
@@ -26,31 +26,28 @@ enum Action {
     Test,
 }
 
-/// What the built-in rules look for.
-const BUILTIN: [(&str, &str); 11] = [
+const DESCRIPTIONS: [(Kind, &str); 11] = [
     (
-        "password",
+        Kind::Password,
         "паролі, хеші паролів, SMTP-авторизація, приватні ключі",
     ),
-    ("card", "номери карток"),
+    (Kind::Card, "номери карток"),
     (
-        "token",
+        Kind::Token,
         "API-ключі, JWT, OAuth, токени в посиланнях, вебхуки, підписи, cookies",
     ),
-    ("session", "ідентифікатори сесій"),
-    ("iban", "банківські рахунки"),
-    ("email", "адреси email"),
-    ("phone", "телефони"),
-    ("login", "логіни, не схожі на email"),
-    ("name", "імена в полях із відомою назвою"),
-    ("address", "поштові адреси в полях із відомою назвою"),
-    ("ip", "IPv4 та IPv6, крім локальних"),
+    (Kind::Session, "ідентифікатори сесій"),
+    (Kind::Iban, "банківські рахунки"),
+    (Kind::Email, "адреси email"),
+    (Kind::Phone, "телефони"),
+    (Kind::Login, "логіни, не схожі на email"),
+    (Kind::Name, "імена в полях із відомою назвою"),
+    (Kind::Address, "поштові адреси в полях із відомою назвою"),
+    (Kind::Ip, "IPv4 та IPv6, крім локальних"),
 ];
 
-/// Runs the command.
 pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
-    let rules = &options.rules;
-    let settings = Settings::load(rules.config.as_deref(), rules.known_values.as_deref())?;
+    let settings = options.rules.settings()?;
     match options.action {
         Some(Action::Test) => test(settings, output),
         None => list(&settings, output),
@@ -59,11 +56,9 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
 
 fn list(settings: &Settings, output: &mut dyn Write) -> Result<()> {
     writeln!(output, "Вбудовані правила:")?;
-    for (name, text) in BUILTIN {
-        let is_disabled = settings
-            .names
-            .find(name)
-            .is_some_and(|kind| settings.disabled.contains(&kind));
+    for (kind, text) in DESCRIPTIONS {
+        let name = settings.names.name(kind);
+        let is_disabled = settings.disabled.contains(&kind);
         let state = if is_disabled {
             " (вимкнено)"
         } else {

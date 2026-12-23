@@ -7,20 +7,15 @@ use flate2::Compression;
 use flate2::bufread::MultiGzDecoder;
 use flate2::write::GzEncoder;
 
-/// How much is read from the compressed file at a time.
 const BUFFER: usize = 256 << 10;
 
-/// How the log is compressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Packing {
-    /// `gzip`, usual for `logrotate`.
     Gzip,
-    /// `zstd`.
     Zstd,
 }
 
 impl Packing {
-    /// Recognises an archive by its first bytes.
     pub(crate) fn detect(beginning: &[u8]) -> Option<Self> {
         if beginning.starts_with(b"\x1f\x8b") {
             Some(Self::Gzip)
@@ -31,7 +26,6 @@ impl Packing {
         }
     }
 
-    /// Chooses the compression of a new file by its name.
     pub(crate) fn of_name(path: &Path) -> Option<Self> {
         let extension = path.extension()?;
         if extension.eq_ignore_ascii_case("gz") {
@@ -43,7 +37,6 @@ impl Packing {
         }
     }
 
-    /// Compresses a part of a file. The parts written one after another are a valid archive.
     pub(crate) fn pack(self, data: &[u8]) -> io::Result<Vec<u8>> {
         match self {
             Self::Gzip => {
@@ -57,7 +50,6 @@ impl Packing {
     }
 }
 
-/// Unpacks the input if it is an archive, otherwise passes it on as it is.
 pub(crate) fn unpack<'a>(input: impl Read + Send + 'a) -> io::Result<Box<dyn Read + Send + 'a>> {
     let mut input = BufReader::with_capacity(BUFFER, input);
     Ok(match Packing::detect(input.fill_buf()?) {
@@ -102,10 +94,16 @@ mod tests {
             .read_to_end(&mut text)
             .unwrap();
         assert_eq!(text, b"plain");
-        assert_eq!(
-            Packing::of_name(Path::new("odoo.log.2.GZ")),
-            Some(Packing::Gzip)
-        );
-        assert_eq!(Packing::of_name(Path::new("odoo.log")), None);
+    }
+
+    #[test]
+    fn the_name_tells_the_packing() {
+        for (name, packing) in [
+            ("odoo.log.2.GZ", Some(Packing::Gzip)),
+            ("odoo.log.zst", Some(Packing::Zstd)),
+            ("odoo.log", None),
+        ] {
+            assert_eq!(Packing::of_name(Path::new(name)), packing, "{name}");
+        }
     }
 }

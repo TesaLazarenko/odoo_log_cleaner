@@ -13,14 +13,11 @@ use crate::error::Result;
 use crate::record::{Format, Layout, Records};
 use crate::source::Source;
 
-/// How many different errors and routes are counted; the rest are only summed up.
-const VARIETY: usize = 10_000;
-/// How many of the slowest requests are kept.
+const MOST_NAMES: usize = 10_000;
 const SLOWEST: usize = 100;
 
 type Counts = BTreeMap<String, u64>;
 
-/// Requests to one route.
 #[derive(Default)]
 struct Route {
     count: u64,
@@ -28,7 +25,6 @@ struct Route {
     longest: f64,
 }
 
-/// Statistics of a log or its part.
 #[derive(Default)]
 pub(super) struct Stats {
     records: u64,
@@ -44,12 +40,11 @@ pub(super) struct Stats {
     routes: BTreeMap<String, Route>,
     slowest: Vec<(f64, String)>,
     logins: Counts,
-    is_new_http: bool,
-    is_old_http: bool,
+    has_requests_of_odoo_20: bool,
+    has_requests_before_odoo_20: bool,
 }
 
 impl Stats {
-    /// Reads a block of masked records.
     pub(super) fn read(&mut self, text: &[u8], layout: Layout) {
         for (_, record) in Records::new(text, layout) {
             if let Some(entry) = Entry::read(record, layout) {
@@ -72,8 +67,8 @@ impl Stats {
         }
         count(&mut self.levels, &entry.level);
         count(&mut self.loggers, &entry.logger);
-        self.is_old_http |= entry.logger == "werkzeug";
-        self.is_new_http |= entry.logger == "odoo.http.server";
+        self.has_requests_before_odoo_20 |= entry.logger == "werkzeug";
+        self.has_requests_of_odoo_20 |= entry.logger == "odoo.http.server";
         for topic in Topic::ALL {
             if topic.matches(entry) {
                 count(&mut self.topics, topic.title());
@@ -101,7 +96,7 @@ impl Stats {
             self.trim_slowest();
         }
         let is_known = self.routes.contains_key(&name);
-        if is_known || self.routes.len() < VARIETY {
+        if is_known || self.routes.len() < MOST_NAMES {
             let route = self.routes.entry(name).or_default();
             route.count += 1;
             route.seconds += seconds;
@@ -114,7 +109,6 @@ impl Stats {
         self.slowest.truncate(SLOWEST);
     }
 
-    /// Adds the statistics of the next part of the log.
     pub(super) fn merge(&mut self, other: Self) {
         self.records += other.records;
         if self.first.is_empty() || (!other.first.is_empty() && other.first < self.first) {
@@ -144,12 +138,16 @@ impl Stats {
         }
         self.slowest.extend(other.slowest);
         self.trim_slowest();
-        self.is_new_http |= other.is_new_http;
-        self.is_old_http |= other.is_old_http;
+        self.has_requests_of_odoo_20 |= other.has_requests_of_odoo_20;
+        self.has_requests_before_odoo_20 |= other.has_requests_before_odoo_20;
     }
 
-    fn version(&self, layout: Layout) -> String {
-        let name = match (layout.format, self.is_old_http, self.is_new_http) {
+    fn describe_format(&self, layout: Layout) -> String {
+        let name = match (
+            layout.format,
+            self.has_requests_before_odoo_20,
+            self.has_requests_of_odoo_20,
+        ) {
             (Format::Plain, ..) => "довільний текст, записів Odoo не знайдено",
             (Format::Json, ..) => "JSON-лог Odoo 20",
             (Format::Text, true, false) => "текстовий лог Odoo 17–19",
@@ -165,11 +163,14 @@ impl Stats {
         }
     }
 
-    /// Prints the statistics as tables.
     pub(super) fn print(&self, source: &Source, top: usize, output: &mut dyn Write) -> Result<()> {
-        let megabytes = source.size.div_ceil(1 << 20);
+        let megabytes = source.size_at_opening().div_ceil(1 << 20);
         writeln!(output, "{}", source.path.display())?;
-        writeln!(output, "  Формат:    {}", self.version(source.layout))?;
+        writeln!(
+            output,
+            "  Формат:    {}",
+            self.describe_format(source.layout)
+        )?;
         writeln!(
             output,
             "  Розмір:    {} МіБ, записів {}",
@@ -227,7 +228,6 @@ impl Stats {
         routes
     }
 
-    /// Returns the statistics as a JSON object.
     pub(super) fn to_json(&self, source: &Source, top: usize) -> Value {
         let routes: Vec<Value> = self
             .top_routes(top)
@@ -244,8 +244,8 @@ impl Stats {
         let slowest = self.slowest.iter().take(top);
         json!({
             "file": source.path.display().to_string(),
-            "format": self.version(source.layout),
-            "bytes": source.size,
+            "format": self.describe_format(source.layout),
+            "bytes": source.size_at_opening(),
             "records": self.records,
             "first": self.first,
             "last": self.last,
@@ -265,7 +265,6 @@ impl Stats {
     }
 }
 
-/// Averages the duration; the number of requests is far below the precision of `f64`.
 #[expect(
     clippy::cast_precision_loss,
     reason = "a mean for the report needs no exact count"
@@ -277,7 +276,7 @@ fn mean(route: &Route) -> f64 {
 fn count(counts: &mut Counts, name: &str) {
     if let Some(number) = counts.get_mut(name) {
         *number += 1;
-    } else if counts.len() < VARIETY {
+    } else if counts.len() < MOST_NAMES {
         counts.insert(name.to_owned(), 1);
     }
 }
@@ -361,7 +360,6 @@ fn signature(message: &[u8]) -> String {
     shorten(&format!("{kind}{place}"))
 }
 
-/// Replaces numbers with `N` and cuts a long text.
 fn shorten(text: &str) -> String {
     let mut result = String::new();
     let mut previous = ' ';

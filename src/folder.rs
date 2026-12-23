@@ -5,7 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -19,70 +19,52 @@ use crate::engine::Engine;
 use crate::error::{Error, Result};
 use crate::parallel::lock;
 use crate::record::{Format, Layout};
-use crate::source::Source;
+use crate::source::{FileId, Source};
 use crate::window::Window;
 
-/// The size of a live log must not be remembered by the kernel.
-const TTL: Duration = Duration::ZERO;
+const NO_CACHING: Duration = Duration::ZERO;
 
-/// What the kernel receives.
 type Answer<T> = std::result::Result<T, Errno>;
 
-/// A log of the directory.
 pub(crate) struct Log {
-    /// Name in the directory.
     pub(crate) name: OsString,
-    /// Absolute path of the original.
     pub(crate) path: PathBuf,
 }
 
-/// A directory where every file is a masked log.
 pub(crate) struct Folder {
     logs: Vec<Log>,
     engine: Arc<Engine>,
-    /// The format given by the user.
     format: Option<Format>,
-    /// How many blocks are masked in advance.
     ahead: usize,
-    /// Tell the user about the errors.
-    is_loud: bool,
-    /// The user and the group of this process.
+    prints_errors: bool,
     owner: (u32, u32),
     born: SystemTime,
     nodes: Mutex<Nodes>,
 }
 
-/// A file that was opened by its path at some moment.
 struct Node {
     window: Arc<Window>,
-    /// Device and number of the original: they tell that another file has taken its place.
-    origin: (u64, u64),
-    /// How many times it is open now.
+    log_id: FileId,
     users: usize,
 }
 
 struct Nodes {
     files: HashMap<u64, Node>,
-    /// The number of the current file of every log.
-    current: Vec<Option<u64>>,
+    current: HashMap<OsString, u64>,
     next: u64,
 }
 
 impl Folder {
-    /// Creates a directory with these logs.
     pub(crate) fn new(
         logs: Vec<Log>,
         engine: Engine,
         format: Option<Format>,
         ahead: usize,
-        is_loud: bool,
+        prints_errors: bool,
     ) -> Result<Self> {
-        // The files in `/proc/self` belong to the user of this process.
-        let own = fs::metadata("/proc/self");
-        let own = own.map_err(Error::file("перевірити", "/proc/self".as_ref()))?;
         let nodes = Nodes {
             files: HashMap::new(),
-            current: vec![None; logs.len()],
+            current: HashMap::new(),
             next: INodeNo::ROOT.0 + 1,
         };
         Ok(Self {
@@ -90,60 +72,49 @@ impl Folder {
             engine: Arc::new(engine),
             format,
             ahead,
-            is_loud,
-            owner: (own.uid(), own.gid()),
+            prints_errors,
+            owner: process_owner()?,
             born: SystemTime::now(),
             nodes: Mutex::new(nodes),
         })
     }
 
-    /// Returns the number of the file that the path of the log leads to now.
-    fn current(&self, index: usize) -> Result<u64> {
-        let log = self.logs.get(index);
-        let log = log.ok_or_else(|| Error::Invalid("невідомий лог".to_owned()))?;
+    fn current(&self, log: &Log) -> Result<u64> {
         let metadata = fs::metadata(&log.path).map_err(Error::file("відкрити", &log.path))?;
         let mut nodes = lock(&self.nodes);
-        let number = nodes.current.get(index).copied().flatten();
+        let number = nodes.current.get(&log.name).copied();
         let old = number.and_then(|number| Some((number, nodes.files.get(&number)?)));
-        let mut previous = None;
+        let mut layout_before_rotation = None;
         if let Some((number, node)) = old {
-            if node.origin == (metadata.dev(), metadata.ino()) {
+            if node.log_id == FileId::of(&metadata) {
                 return Ok(number);
             }
-            previous = Some(node.window.layout());
+            layout_before_rotation = Some(node.window.layout());
         }
-        let window = self.open_log(log, previous)?;
-        let metadata = window.metadata()?;
+        let window = self.open_log(log, layout_before_rotation)?;
         let node = Node {
+            log_id: FileId::of(&window.metadata()?),
             window: Arc::new(window),
-            origin: (metadata.dev(), metadata.ino()),
             users: 0,
         };
         let next = nodes.next;
         nodes.next += 1;
         nodes.files.insert(next, node);
-        if let Some(current) = nodes.current.get_mut(index) {
-            *current = Some(next);
-        }
+        nodes.current.insert(log.name.clone(), next);
         nodes.forget_unused();
         Ok(next)
     }
 
-    /// Opens the log; after a rotation it may be still empty, then it has the layout of the
-    /// previous file.
-    fn open_log(&self, log: &Log, previous: Option<Layout>) -> Result<Window> {
-        let source = Source::open(&log.path)?;
-        check_packing(&source)?;
-        let layout = if source.layout.format == Format::Plain {
-            previous.unwrap_or(Layout::PLAIN)
-        } else {
-            source.layout
+    fn open_log(&self, log: &Log, layout_before_rotation: Option<Layout>) -> Result<Window> {
+        let mut source = Source::open(&log.path)?;
+        refuse_archive(&source)?;
+        source.layout = match layout_before_rotation {
+            Some(before) if source.layout.format == Format::Plain => before,
+            _ => source.layout,
         };
-        let opened = (log.path.clone(), source.into_file());
-        let engine = Arc::clone(&self.engine);
-        let window = Window::new(opened, layout, self.format, engine, self.ahead);
-        Ok(if previous.is_some() {
-            window.after_rotation()
+        let window = Window::new(source, self.format, Arc::clone(&self.engine), self.ahead);
+        Ok(if layout_before_rotation.is_some() {
+            window.into_live()
         } else {
             window
         })
@@ -157,7 +128,7 @@ impl Folder {
 
     fn file(&self, number: INodeNo) -> Answer<FileAttr> {
         let window = self.window(number)?;
-        let size = window.size().map_err(|error| self.report(error))?;
+        let size = window.visible_size().map_err(|error| self.report(error))?;
         let metadata = window.metadata().map_err(|error| self.report(error))?;
         Ok(FileAttr {
             size,
@@ -189,11 +160,10 @@ impl Folder {
         }
     }
 
-    /// Shows the error if somebody can see it and turns it into a number for the kernel.
     fn report(&self, error: Error) -> Errno {
         let is_missing = matches!(&error, Error::File { source, .. }
             if source.kind() == io::ErrorKind::NotFound);
-        if self.is_loud && !is_missing {
+        if self.prints_errors && !is_missing {
             eprintln!("Помилка: {error}");
         }
         match error {
@@ -203,15 +173,30 @@ impl Folder {
     }
 
     fn find(&self, parent: INodeNo, name: &OsStr) -> Answer<FileAttr> {
-        let index = self.logs.iter().position(|log| log.name == name);
-        let index = index.filter(|_| parent == INodeNo::ROOT);
-        let number = self.current(index.ok_or(Errno::ENOENT)?);
-        self.file(INodeNo(number.map_err(|error| self.report(error))?))
+        let is_wanted = |log: &&Log| parent == INodeNo::ROOT && log.name == name;
+        let log = self.logs.iter().find(is_wanted).ok_or(Errno::ENOENT)?;
+        let number = self.current(log).map_err(|error| self.report(error))?;
+        self.file(INodeNo(number))
     }
 }
 
-/// Fails if the log is an archive: it can be read only from the beginning.
-pub(crate) fn check_packing(source: &Source) -> Result<()> {
+fn process_owner() -> Result<(u32, u32)> {
+    let path = Path::new("/proc/self");
+    let own = fs::metadata(path).map_err(Error::file("перевірити", path))?;
+    Ok((own.uid(), own.gid()))
+}
+
+/// An old kernel does not offer it; most programs manage without it.
+fn allow_memory_mapping(config: &mut KernelConfig) {
+    for wanted in [
+        InitFlags::FUSE_DIRECT_IO_ALLOW_MMAP,
+        InitFlags::FUSE_AUTO_INVAL_DATA,
+    ] {
+        let _ = config.add_capabilities(wanted);
+    }
+}
+
+pub(crate) fn refuse_archive(source: &Source) -> Result<()> {
     if source.packing.is_none() {
         return Ok(());
     }
@@ -222,30 +207,23 @@ pub(crate) fn check_packing(source: &Source) -> Result<()> {
 }
 
 impl Nodes {
-    /// Closes the files that were replaced by others and that nobody reads.
     fn forget_unused(&mut self) {
         let current = &self.current;
-        self.files
-            .retain(|number, node| node.users > 0 || current.contains(&Some(*number)));
+        self.files.retain(|number, node| {
+            node.users > 0 || current.values().any(|current| current == number)
+        });
     }
 }
 
 impl Filesystem for Folder {
     fn init(&mut self, _request: &Request, config: &mut KernelConfig) -> io::Result<()> {
-        // Some programs map a file into memory instead of reading it. An old kernel does not
-        // offer that, and they usually manage without it.
-        for wanted in [
-            InitFlags::FUSE_DIRECT_IO_ALLOW_MMAP,
-            InitFlags::FUSE_AUTO_INVAL_DATA,
-        ] {
-            let _ = config.add_capabilities(wanted);
-        }
+        allow_memory_mapping(config);
         Ok(())
     }
 
     fn lookup(&self, _request: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         match self.find(parent, name) {
-            Ok(file) => reply.entry(&TTL, &file, Generation(0)),
+            Ok(file) => reply.entry(&NO_CACHING, &file, Generation(0)),
             Err(error) => reply.error(error),
         }
     }
@@ -263,7 +241,7 @@ impl Filesystem for Folder {
             self.file(number)
         };
         match found {
-            Ok(file) => reply.attr(&TTL, &file),
+            Ok(file) => reply.attr(&NO_CACHING, &file),
             Err(error) => reply.error(error),
         }
     }
@@ -284,7 +262,6 @@ impl Filesystem for Folder {
             return reply.error(Errno::ESTALE);
         };
         node.users += 1;
-        // The kernel must not keep the pages of a log that grows.
         reply.opened(FileHandle(0), FopenFlags::FOPEN_DIRECT_IO);
     }
 
@@ -339,8 +316,8 @@ impl Filesystem for Folder {
             return reply.error(Errno::ENOTDIR);
         }
         let dots = [".", ".."].map(|name| (number.0, FileType::Directory, OsStr::new(name)));
-        let logs = self.logs.iter().enumerate().filter_map(|(index, log)| {
-            let number = self.current(index).ok()?;
+        let logs = self.logs.iter().filter_map(|log| {
+            let number = self.current(log).ok()?;
             Some((number, FileType::RegularFile, log.name.as_os_str()))
         });
         let start = usize::try_from(offset).unwrap_or(usize::MAX);
@@ -364,9 +341,12 @@ mod tests {
     use fuser::{Config, Session, SessionACL};
 
     use super::*;
+    use crate::archive::Packing;
     use crate::bytes::Bytes;
     use crate::config::Settings;
+    use crate::feed::SILENCE;
     use crate::mask::{Key, Mode};
+    use crate::prefix::Prefix;
 
     const LOOKUP: u32 = 1;
     const GETATTR: u32 = 3;
@@ -379,16 +359,13 @@ mod tests {
     const RECORD: &str = "2026-12-22 16:05:02,100 27 INFO db odoo.x: password=hunter2\n";
     const MASKED: &str = "2026-12-22 16:05:02,100 27 INFO db odoo.x: password=*******\n";
 
-    /// Talks to the file system in the way the kernel does, over a socket instead of `/dev/fuse`.
     struct Kernel {
         socket: UnixDatagram,
         requests: u64,
-        /// Who asks.
         user: u32,
     }
 
     impl Kernel {
-        /// Asks and returns the answer or the number of the error.
         fn ask(
             &mut self,
             operation: u32,
@@ -414,7 +391,6 @@ mod tests {
             }
         }
 
-        /// Returns the number of the file and its size.
         fn lookup(&mut self, name: &str) -> std::result::Result<(u64, u64), i32> {
             let answer = self.ask(LOOKUP, 1, format!("{name}\0").as_bytes())?;
             Ok((number(&answer, 0), number(&answer, 48)))
@@ -452,7 +428,6 @@ mod tests {
         u64::from_ne_bytes(text.cut(start, start + 8).try_into().unwrap())
     }
 
-    /// Runs `check` with a directory that has the log `odoo.log`.
     fn with_folder(name: &str, text: &str, check: impl FnOnce(&mut Kernel, &PathBuf)) {
         let place = std::env::temp_dir().join(format!("olc-{name}-{}", std::process::id()));
         fs::create_dir_all(&place).unwrap();
@@ -502,9 +477,29 @@ mod tests {
             assert_eq!(kernel.read(node, place, 5).unwrap(), MASKED[50..55]);
             assert_eq!(kernel.read(node, 1 << 40, 5).unwrap(), "");
             kernel.ask(RELEASE, node, &[0; 24]).unwrap();
-            // Writing is not possible.
+        });
+    }
+
+    #[test]
+    fn a_file_cannot_be_opened_for_writing() {
+        with_folder("locked", RECORD, |kernel, _| {
+            let (node, _) = kernel.lookup("odoo.log").unwrap();
             let flags = [1_u32, 0].map(u32::to_ne_bytes).concat();
             assert_eq!(kernel.ask(OPEN, node, &flags), Err(30));
+        });
+    }
+
+    #[test]
+    fn the_kernel_is_told_to_keep_nothing() {
+        with_folder("no-caching", RECORD, |kernel, _| {
+            let entry = kernel.ask(LOOKUP, 1, b"odoo.log\0").unwrap();
+            assert_eq!(entry[16..40], [0; 24]);
+            let node = number(&entry, 0);
+            let attributes = kernel.ask(GETATTR, node, &[0; 16]).unwrap();
+            assert_eq!(attributes[..12], [0; 12]);
+            let opened = kernel.ask(OPEN, node, &[0; 8]).unwrap();
+            let flags = u32::from_ne_bytes(opened[8..12].try_into().unwrap());
+            assert!(FopenFlags::from_bits_retain(flags).contains(FopenFlags::FOPEN_DIRECT_IO));
         });
     }
 
@@ -520,13 +515,19 @@ mod tests {
 
     #[test]
     fn the_directory_lists_the_logs() {
-        with_folder("list", RECORD, |kernel, path| {
+        with_folder("list", RECORD, |kernel, _| {
             let list = kernel.ask(READDIR, 1, &read_body(0, 4096)).unwrap();
             let text = String::from_utf8_lossy(&list);
             assert!(text.contains("odoo.log"), "{text:?}");
             assert_eq!(list.len(), 32 + 32 + 32);
             let rest = kernel.ask(READDIR, 1, &read_body(3, 4096)).unwrap();
             assert_eq!(rest.len(), 0);
+        });
+    }
+
+    #[test]
+    fn a_missing_log_is_not_listed() {
+        with_folder("missing", RECORD, |kernel, path| {
             fs::remove_file(path).unwrap();
             assert_eq!(kernel.lookup("odoo.log"), Err(2));
             let list = kernel.ask(READDIR, 1, &read_body(0, 4096)).unwrap();
@@ -538,21 +539,74 @@ mod tests {
     fn a_rotated_log_becomes_another_file() {
         with_folder("rotated", RECORD, |kernel, path| {
             let (old, _) = kernel.lookup("odoo.log").unwrap();
-            kernel.wait_for_size(old, RECORD.len());
-            kernel.ask(OPEN, old, &[0; 8]).unwrap();
-            let mut file = OpenOptions::new().append(true).open(path).unwrap();
             fs::rename(path, path.with_extension("log.1")).unwrap();
             fs::write(path, RECORD.repeat(2)).unwrap();
             let (new, _) = kernel.lookup("odoo.log").unwrap();
             assert_ne!(old, new);
             kernel.wait_for_size(new, RECORD.len() * 2);
-            // The one who has opened the old file still reads it, with the records added later.
+            assert_eq!(kernel.read(new, 0, 4096).unwrap(), MASKED.repeat(2));
+        });
+    }
+
+    #[test]
+    fn an_opened_file_is_readable_after_rotation() {
+        with_folder("opened", RECORD, |kernel, path| {
+            let (old, _) = kernel.lookup("odoo.log").unwrap();
+            kernel.wait_for_size(old, RECORD.len());
+            kernel.ask(OPEN, old, &[0; 8]).unwrap();
+            let mut file = OpenOptions::new().append(true).open(path).unwrap();
+            fs::rename(path, path.with_extension("log.1")).unwrap();
+            fs::write(path, RECORD.repeat(3)).unwrap();
+            kernel.lookup("odoo.log").unwrap();
             file.write_all(RECORD.as_bytes()).unwrap();
             kernel.wait_for_size(old, RECORD.len() * 2);
             assert_eq!(kernel.read(old, 0, 4096).unwrap(), MASKED.repeat(2));
             kernel.ask(RELEASE, old, &[0; 24]).unwrap();
             assert_eq!(kernel.size(old), Err(116));
-            assert_eq!(kernel.read(new, 0, 4096).unwrap(), MASKED.repeat(2));
         });
+    }
+
+    #[test]
+    fn an_unfinished_line_of_a_rotated_log_is_not_visible() {
+        with_folder("unfinished", RECORD, |kernel, path| {
+            kernel.lookup("odoo.log").unwrap();
+            fs::rename(path, path.with_extension("log.1")).unwrap();
+            let unfinished = "2026-12-22 16:05:03,100 27 INFO db odoo.x: token=abc";
+            fs::write(path, format!("{RECORD}{unfinished}")).unwrap();
+            let (new, _) = kernel.lookup("odoo.log").unwrap();
+            thread::sleep(SILENCE * 2);
+            assert_eq!(kernel.size(new), Ok(RECORD.len() as u64));
+            assert_eq!(kernel.read(new, 0, 4096).unwrap(), MASKED);
+        });
+    }
+
+    #[test]
+    fn an_archive_in_place_of_the_log_is_refused() {
+        with_folder("archive", RECORD, |kernel, path| {
+            kernel.lookup("odoo.log").unwrap();
+            fs::rename(path, path.with_extension("log.1")).unwrap();
+            let archive = Packing::Gzip.pack(RECORD.as_bytes()).unwrap();
+            fs::write(path, archive).unwrap();
+            assert_eq!(kernel.lookup("odoo.log"), Err(5));
+        });
+    }
+
+    #[test]
+    fn an_empty_log_after_rotation_keeps_the_layout() {
+        let path = std::env::temp_dir().join(format!("olc-empty-{}", std::process::id()));
+        fs::write(&path, "").unwrap();
+        let log = Log {
+            name: "odoo.log".into(),
+            path: path.clone(),
+        };
+        let engine = Settings::default().engine(Mode::SameLength, &Key::random().unwrap());
+        let folder = Folder::new(Vec::new(), engine.unwrap(), None, 0, false).unwrap();
+        let layout = Layout {
+            format: Format::Text,
+            prefix: Prefix::Compose,
+        };
+        let window = folder.open_log(&log, Some(layout));
+        fs::remove_file(&path).unwrap();
+        assert_eq!(window.unwrap().layout(), layout);
     }
 }

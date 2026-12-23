@@ -5,21 +5,19 @@ use std::ops::Range;
 
 use memchr::{memchr, memchr_iter, memmem};
 
-use super::triggers::Prefix;
-use super::{Method, Page, Rule, places};
-use crate::bytes::{
-    Bytes, after_escape, is_base64, is_quote, is_token, is_word, skip_escape, starts_word,
-};
+use super::triggers::SecretPrefix;
+use super::values::is_placeholder;
+use super::{Method, Page, Rule};
+use crate::bytes::{Bytes, is_base64, is_quote, is_token, is_word, skip_escape, starts_word};
 use crate::kind::Kind;
+use crate::mask::{is_fake_ip, mask_length};
 
-/// Longest login with a password in a link.
 const LINK_LIMIT: usize = 4096;
 
 const fn rule(name: &'static str) -> Rule {
     Rule::new(Method::Shape, name)
 }
 
-/// Finds values that contain digits or one of the characters `@`, `+`, `:`.
 pub(super) fn scan(page: &mut Page<'_>) {
     let text = page.text;
     let is_interesting =
@@ -31,12 +29,7 @@ pub(super) fn scan(page: &mut Page<'_>) {
             b'@' => email(page, at),
             b'+' => phone(page, at),
             b':' => ipv6(page, at),
-            b'-' => {
-                if text.at(at + 1) == b'4' && at >= 13 {
-                    places::path_uuid(page, at - 13);
-                }
-                at + 1
-            }
+            b'-' => link_uuid(page, at),
             _ => number(page, at),
         };
     }
@@ -50,7 +43,6 @@ fn is_host(byte: u8) -> bool {
     is_word(byte) || matches!(byte, b'.' | b'-')
 }
 
-/// Examines the `@` at `at`; returns the offset from which to continue.
 fn email(page: &mut Page<'_>, at: usize) -> usize {
     let text = page.text;
     if text.before(at) == b'@' {
@@ -66,8 +58,7 @@ fn email(page: &mut Page<'_>, at: usize) -> usize {
         .cut(0, end)
         .skip_back(end, |byte| matches!(byte, b'.' | b'-' | b'_'));
     let address = text.cut(start, end.max(start));
-    // `<123.456-openerp-private@host>` is an identifier of a letter, not an address.
-    if start < at && is_email(address) && memmem::find(address, b"-openerp-").is_none() {
+    if start < at && is_email(address) && !is_message_id(address) {
         display_name(page, start);
         page.add(start..end, Kind::Email, rule("email"));
         return end;
@@ -75,8 +66,11 @@ fn email(page: &mut Page<'_>, at: usize) -> usize {
     at + 1
 }
 
-/// Tells whether the whole value is an email address.
-pub(crate) fn is_email(text: &[u8]) -> bool {
+fn is_message_id(address: &[u8]) -> bool {
+    memmem::find(address, b"-openerp-").is_some()
+}
+
+pub(super) fn is_email(text: &[u8]) -> bool {
     const FILES: [&[u8]; 8] = [
         b"png", b"jpg", b"jpeg", b"svg", b"gif", b"css", b"js", b"webp",
     ];
@@ -117,8 +111,8 @@ fn display_name(page: &mut Page<'_>, address: usize) {
     let has_letters = name
         .iter()
         .any(|&byte| byte.is_ascii_alphabetic() || byte >= 0x80);
-    let is_mask = super::values::is_empty(name);
-    if text.before(start) == text.at(end + slashes) && has_letters && !is_mask && name.len() < 200 {
+    let is_name = has_letters && !is_placeholder(name) && name.len() < 200;
+    if text.before(start) == text.at(end + slashes) && is_name {
         page.add(
             start..end,
             Kind::Name,
@@ -138,12 +132,11 @@ fn credentials(page: &mut Page<'_>, at: usize) -> Option<usize> {
     }
     let end = text.skip(at, |byte| is_part(byte) && !matches!(byte, b'?' | b'#'));
     let at = text.cut(0, end).skip_back(end, |byte| byte != b'@') - 1;
-    // The login may be already masked: `[LOGIN:9c1f03ab72de]:password`.
-    let mask = super::values::mask_length(text.cut(start, at)).unwrap_or(0);
-    let colon = memchr(b':', text.cut(start + mask, at)).map_or(at, |found| start + mask + found);
+    let after_mask = start + mask_length(text.cut(start, at)).unwrap_or(0);
+    let colon = memchr(b':', text.cut(after_mask, at)).map_or(at, |found| after_mask + found);
     let place = Rule::new(Method::Place, "link-credentials");
     let mut add = |range: Range<usize>, kind: Kind| {
-        if !super::values::is_empty(page.slice(&range)) {
+        if !is_placeholder(page.slice(&range)) {
             page.add(range, kind, place);
         }
     };
@@ -156,7 +149,6 @@ fn credentials(page: &mut Page<'_>, at: usize) -> Option<usize> {
     Some(at + 1)
 }
 
-/// Examines the `+` at `at`.
 fn phone(page: &mut Page<'_>, at: usize) -> usize {
     let text = page.text;
     if !starts_word(text, at) || !matches!(text.at(at + 1), b'1'..=b'9') {
@@ -186,12 +178,11 @@ fn phone(page: &mut Page<'_>, at: usize) -> usize {
     at + 1
 }
 
-/// Examines the `:` at `at`.
-fn ipv6(page: &mut Page<'_>, at: usize) -> usize {
+fn ipv6(page: &mut Page<'_>, colon: usize) -> usize {
     let text = page.text;
     let is_part = |byte: u8| byte.is_ascii_hexdigit() || byte == b':';
-    let mut start = text.skip_back(at, is_part);
-    let mut end = text.skip(at, |byte| {
+    let mut start = text.skip_back(colon, is_part);
+    let mut end = text.skip(colon, |byte| {
         byte.is_ascii_hexdigit() || matches!(byte, b':' | b'.')
     });
     let resume = end;
@@ -214,7 +205,7 @@ fn ipv6(page: &mut Page<'_>, at: usize) -> usize {
     if has_borders
         && groups.count() >= 2
         && let Some(address) = parse::<Ipv6Addr>(text.cut(start, end))
-        && !is_masked_ipv6(address)
+        && !is_fake_ip(address.into())
         && !address.is_loopback()
     {
         page.add(start..end, Kind::Ip, rule("ipv6"));
@@ -226,12 +217,6 @@ fn parse<T: std::str::FromStr>(text: &[u8]) -> Option<T> {
     std::str::from_utf8(text).ok()?.parse().ok()
 }
 
-/// Addresses from `100::/64`, which our masks use.
-fn is_masked_ipv6(address: Ipv6Addr) -> bool {
-    address.octets().starts_with(&[1, 0, 0, 0, 0, 0, 0, 0])
-}
-
-/// Examines the digits at `at`; returns the offset after them.
 fn number(page: &mut Page<'_>, at: usize) -> usize {
     let text = page.text;
     let end = text.skip(at, |byte| byte.is_ascii_digit());
@@ -242,8 +227,8 @@ fn number(page: &mut Page<'_>, at: usize) -> usize {
     if !starts_word(text, at) || (previous == b'.' && text.before(at - 1).is_ascii_digit()) {
         return end;
     }
-    let is_ip = end - at <= 3 && text.at(end) == b'.';
-    if is_ip {
+    let may_be_ip = end - at <= 3 && text.at(end) == b'.';
+    if may_be_ip {
         ipv4(page, at)
     } else {
         card(page, at)
@@ -256,10 +241,9 @@ fn ipv4(page: &mut Page<'_>, start: usize) -> Option<usize> {
     let end = text.skip(start, |byte| byte.is_ascii_digit() || byte == b'.');
     let end = text.cut(0, end).skip_back(end, |byte| byte == b'.');
     let address = parse::<Ipv4Addr>(text.cut(start, end))?;
-    // Addresses from 240.0.0.0/4 are our masks, 255.255.255.0 is a network mask.
-    let is_special =
-        address.is_loopback() || address.is_unspecified() || address.octets()[0] >= 240;
-    if is_special || is_word(text.at(end)) || is_version(text, start, end) {
+    let is_harmless =
+        is_fake_ip(address.into()) || address.is_loopback() || address.is_unspecified();
+    if is_harmless || is_word(text.at(end)) || is_version(text, start, end) {
         return Some(end);
     }
     page.add(start..end, Kind::Ip, rule("ipv4"));
@@ -276,30 +260,16 @@ fn is_version(text: &[u8], start: usize, end: usize) -> bool {
         b'>' => true,
         b'=' => text.before(start - 1) == b'=',
         b' ' => text
-            .cut(0, start - 1)
-            .to_ascii_lowercase_tail(8)
-            .ends_with(b"version"),
+            .cut(start.saturating_sub(8), start - 1)
+            .eq_ignore_ascii_case(b"version"),
         previous => text.at(end) == b'>' && previous != b'<',
-    }
-}
-
-/// Lowercases the end of a text.
-trait LowercaseTail {
-    fn to_ascii_lowercase_tail(&self, length: usize) -> Vec<u8>;
-}
-
-impl LowercaseTail for [u8] {
-    fn to_ascii_lowercase_tail(&self, length: usize) -> Vec<u8> {
-        self.tail(self.len().saturating_sub(length))
-            .to_ascii_lowercase()
     }
 }
 
 fn card(page: &mut Page<'_>, start: usize) -> Option<usize> {
     let text = page.text;
-    // `===============2969124372614800389==` separates the parts of a letter.
-    let is_border = text.cut(start.saturating_sub(4), start) == b"====";
-    if !matches!(text.at(start), b'2'..=b'6') || is_border {
+    let is_mime_boundary = text.cut(start.saturating_sub(4), start) == b"====";
+    if !matches!(text.at(start), b'2'..=b'6') || is_mime_boundary {
         return None;
     }
     let mut digits = Vec::with_capacity(19);
@@ -326,7 +296,6 @@ fn card(page: &mut Page<'_>, start: usize) -> Option<usize> {
     None
 }
 
-/// Checks the control digit of a card number.
 fn luhn(digits: &[u8]) -> bool {
     let sum: u32 = digits
         .iter()
@@ -340,7 +309,6 @@ fn luhn(digits: &[u8]) -> bool {
     sum.is_multiple_of(10)
 }
 
-/// Lengths of IBAN by country.
 const IBAN_LENGTHS: &[(&[u8; 2], usize)] = &[
     (b"AD", 24),
     (b"AE", 23),
@@ -417,11 +385,10 @@ const IBAN_LENGTHS: &[(&[u8; 2], usize)] = &[
     (b"XK", 20),
 ];
 
-/// Examines an account whose control digits stand at `digits`.
-fn iban(page: &mut Page<'_>, digits: usize) -> Option<usize> {
+fn iban(page: &mut Page<'_>, check_digits: usize) -> Option<usize> {
     let text = page.text;
-    let start = digits.checked_sub(2)?;
-    let country = text.cut(start, digits);
+    let start = check_digits.checked_sub(2)?;
+    let country = text.cut(start, check_digits);
     if !country.iter().all(u8::is_ascii_uppercase) || !starts_word(text, start) {
         return None;
     }
@@ -446,7 +413,6 @@ fn iban(page: &mut Page<'_>, digits: usize) -> Option<usize> {
     })
 }
 
-/// Remainder of the rearranged account number modulo 97.
 fn control_sum(account: &[u8]) -> u32 {
     let (head, rest) = account.split_at(4.min(account.len()));
     rest.iter().chain(head).fold(0, |sum, &byte| {
@@ -456,8 +422,26 @@ fn control_sum(account: &[u8]) -> u32 {
     })
 }
 
-/// Returns the length of the UUID at the beginning of `text`.
-pub(super) fn uuid_length(text: &[u8]) -> Option<usize> {
+/// Records a random UUID in a path: Odoo uses them as access tokens.
+fn link_uuid(page: &mut Page<'_>, hyphen: usize) -> usize {
+    const VERSION: u8 = b'4';
+    const HYPHEN_BEFORE_VERSION: usize = 13;
+    let text = page.text;
+    if text.at(hyphen + 1) == VERSION
+        && let Some(start) = hyphen.checked_sub(HYPHEN_BEFORE_VERSION)
+        && text.before(start) == b'/'
+        && let Some(length) = uuid_length(text.tail(start))
+    {
+        page.add(
+            start..start + length,
+            Kind::Token,
+            Rule::new(Method::Place, "link-token"),
+        );
+    }
+    hyphen + 1
+}
+
+fn uuid_length(text: &[u8]) -> Option<usize> {
     const SHAPE: &[u8; 36] = b"xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx";
     let is_uuid = text.len() >= SHAPE.len()
         && text.iter().zip(SHAPE).all(|(&byte, &shape)| {
@@ -470,7 +454,6 @@ pub(super) fn uuid_length(text: &[u8]) -> Option<usize> {
     (is_uuid && !is_token(text.at(SHAPE.len()))).then_some(SHAPE.len())
 }
 
-/// Returns the length of `Bearer `, `Basic ` or another scheme before the credentials.
 pub(super) fn scheme_length(text: &[u8]) -> usize {
     const SCHEMES: [&[u8]; 5] = [b"bearer ", b"basic ", b"token ", b"digest ", b"apikey "];
     let known = SCHEMES
@@ -479,16 +462,15 @@ pub(super) fn scheme_length(text: &[u8]) -> usize {
     known.map_or(0, |name| name.len())
 }
 
-/// Examines a value with a known beginning.
-pub(super) fn prefixed(page: &mut Page<'_>, prefix: Prefix, found: &Range<usize>) {
+pub(super) fn prefixed(page: &mut Page<'_>, prefix: SecretPrefix, found: &Range<usize>) {
     let text = page.text;
     let start = found.start;
-    if !starts_word(text, start) && !after_escape(text, start) {
+    if !starts_word(text, start) {
         return;
     }
     let is_value = |byte: u8| is_token(byte) || byte == b'.';
     match prefix {
-        Prefix::Jwt => {
+        SecretPrefix::Jwt => {
             let is_inside = page.spans.last().is_some_and(|last| last.range.end > start);
             let first = text.skip(start, is_token);
             if is_inside || first - start <= 8 || text.at(first) != b'.' {
@@ -500,7 +482,7 @@ pub(super) fn prefixed(page: &mut Page<'_>, prefix: Prefix, found: &Range<usize>
                 page.add(start..end, Kind::Token, rule("jwt"));
             }
         }
-        Prefix::Scheme => {
+        SecretPrefix::AuthScheme => {
             let end = text.skip(found.end, |byte| {
                 is_base64(byte) || matches!(byte, b'.' | b'~')
             });
@@ -509,16 +491,16 @@ pub(super) fn prefixed(page: &mut Page<'_>, prefix: Prefix, found: &Range<usize>
                 page.add(found.end..end, Kind::Token, rule("authorization"));
             }
         }
-        Prefix::Service(least) => {
+        SecretPrefix::Service { least_rest } => {
             let end = text.skip(found.end, |byte| is_value(byte) || byte == b'/');
             let end = text
                 .cut(0, end)
                 .skip_back(end, |byte| matches!(byte, b'.' | b'/'));
-            if end >= found.end + usize::from(least) {
+            if end >= found.end + usize::from(least_rest) {
                 page.add(start..end, Kind::Token, rule("service-key"));
             }
         }
-        Prefix::Hash => {
+        SecretPrefix::Hash => {
             let end = text.skip(start, |byte| {
                 is_value(byte) || matches!(byte, b'$' | b'/' | b'+' | b'=' | b',')
             });
@@ -526,7 +508,7 @@ pub(super) fn prefixed(page: &mut Page<'_>, prefix: Prefix, found: &Range<usize>
                 page.add(start..end, Kind::Password, rule("password-hash"));
             }
         }
-        Prefix::PrivateKey => private_key(page, found),
+        SecretPrefix::PrivateKey => private_key(page, found),
     }
 }
 

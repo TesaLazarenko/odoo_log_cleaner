@@ -14,10 +14,8 @@ use crate::kind::{Kind, KindNames};
 use crate::mask::{Key, Masker, Mode};
 use crate::time;
 
-/// Name of the settings file that is read from the current directory.
-const DEFAULT: &str = "olc.toml";
+const DEFAULT_PATH: &str = "olc.toml";
 
-/// Contents of the settings file.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
@@ -31,7 +29,6 @@ struct File {
     rule: Vec<Entry>,
 }
 
-/// A rule in the settings file.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
@@ -40,32 +37,25 @@ struct Entry {
     pattern: Option<String>,
 }
 
-/// Checked settings.
 #[derive(Debug, Default)]
 pub(crate) struct Settings {
-    /// Where the settings come from.
     pub(crate) path: Option<PathBuf>,
-    /// Preferred mode of masking.
     pub(crate) mode: Option<Mode>,
-    /// Time zone of the times that the user types.
     pub(crate) zone: Option<TimeZone>,
-    /// Kinds that are not masked.
     pub(crate) disabled: Vec<Kind>,
-    /// Values that are not masked.
     pub(crate) allowed: Vec<Vec<u8>>,
-    /// Additional rules.
     pub(crate) rules: Vec<CustomRule>,
-    /// Built-in and additional kinds.
     pub(crate) names: KindNames,
-    /// Values that must be masked.
     pub(crate) known_values: Vec<Vec<u8>>,
 }
 
 impl Settings {
-    /// Reads the given settings file, or `olc.toml` if there is one, and the list of values.
-    pub(crate) fn load(config: Option<&Path>, known_values: Option<&Path>) -> Result<Self> {
-        let default = Path::new(DEFAULT);
-        let path = config.or_else(|| default.exists().then_some(default));
+    pub(crate) fn load(
+        config_path: Option<&Path>,
+        known_values_path: Option<&Path>,
+    ) -> Result<Self> {
+        let default = Path::new(DEFAULT_PATH);
+        let path = config_path.or_else(|| default.exists().then_some(default));
         let mut settings = match path {
             Some(path) => {
                 let text = fs::read_to_string(path).map_err(Error::file("прочитати", path))?;
@@ -76,7 +66,7 @@ impl Settings {
             }
             None => Self::default(),
         };
-        if let Some(path) = known_values {
+        if let Some(path) = known_values_path {
             let text = fs::read(path).map_err(Error::file("прочитати", path))?;
             let lines = text.split(|&byte| byte == b'\n').map(<[u8]>::trim_ascii);
             settings.known_values = lines
@@ -113,7 +103,6 @@ impl Settings {
         Ok(settings)
     }
 
-    /// Builds the engine with these settings.
     pub(crate) fn engine(self, mode: Mode, key: &Key) -> Result<Engine> {
         let detector = Detector::new(self.rules, &self.known_values)
             .ok_or_else(|| Error::Invalid("завеликий список відомих значень".to_owned()))?;
@@ -147,16 +136,18 @@ mod tests {
 
     #[test]
     fn the_documented_example_is_valid() {
-        let settings = Settings::parse(
-            "mode = \"label\"\ntz = \"Europe/Kyiv\"\ndisable = [\"ip\"]\nallow = [\"a@b.example\"]\n\
-            [[rule]]\nkind = \"token\"\nfield = \"x_partner_secret\"\n\
-            [[rule]]\nkind = \"customer\"\npattern = 'CUST-\\d{8}'\n",
-        )
-        .unwrap();
+        let guide = include_str!("../docs/USER_GUIDE.md");
+        let example = guide.split("```toml\n").nth(1).unwrap();
+        let settings = Settings::parse(example.split("```").next().unwrap()).unwrap();
         assert_eq!(settings.mode, Some(Mode::Label));
         assert!(settings.zone.is_some());
         assert_eq!(settings.disabled, [Kind::Ip]);
-        assert_eq!(settings.rules.len(), 2);
+        assert_eq!(settings.allowed, [b"support@company.example"]);
+        assert!(matches!(
+            settings.rules.as_slice(),
+            [CustomRule::Field(name, Kind::Token), CustomRule::Pattern(..)]
+                if name == b"x_partner_secret"
+        ));
     }
 
     #[test]

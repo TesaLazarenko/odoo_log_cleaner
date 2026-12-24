@@ -1,7 +1,7 @@
 //! Recognising sensitive fields by their names.
 
 use crate::bytes::Bytes;
-use crate::kind::Kind;
+use crate::masking::kind::Kind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Field {
@@ -99,7 +99,7 @@ impl Field {
     }
 }
 
-pub(crate) const STEMS: [&str; 55] = [
+pub(crate) const STEMS: [&str; 59] = [
     "pass",
     "pwd",
     "token",
@@ -153,8 +153,12 @@ pub(crate) const STEMS: [&str; 55] = [
     "vat",
     "taxnumber",
     "tax_number",
+    "tax_id",
+    "taxid",
+    "fiscal",
     "visa",
     "permit",
+    "emergency",
 ];
 
 const EXAMINED_TAIL: usize = 48;
@@ -212,18 +216,16 @@ fn normalize<'a>(name: &[u8], buffer: &'a mut [u8; EXAMINED_TAIL * 2]) -> &'a [u
 }
 
 fn exact(name: &[u8]) -> Option<Field> {
+    let is_session = [&b"session_id"[..], b"sessionid", b"session_identifier"]
+        .iter()
+        .any(|end| name.ends_with(end));
     let field = match name {
+        _ if is_session => Field::Session,
         b"cookie" | b"set_cookie" | b"http_cookie" => Field::Cookie,
         b"authorization" | b"proxy_authorization" | b"http_authorization" => Field::Authorization,
-        b"session_id"
-        | b"sessionid"
-        | b"session"
-        | b"session_key"
-        | b"session_token"
-        | b"sid"
-        | b"session_identifier"
-        | b"phpsessid"
-        | b"jsessionid" => Field::Session,
+        b"session" | b"session_key" | b"session_token" | b"sid" | b"phpsessid" | b"jsessionid" => {
+            Field::Session
+        }
         b"card"
         | b"card_number"
         | b"cardnumber"
@@ -258,44 +260,83 @@ fn exact(name: &[u8]) -> Option<Field> {
 }
 
 fn person(name: &[u8]) -> Option<Field> {
-    let field = match name {
-        b"first_name"
-        | b"firstname"
-        | b"last_name"
-        | b"lastname"
-        | b"middle_name"
-        | b"surname"
-        | b"full_name"
-        | b"fullname"
-        | b"partner_name"
-        | b"contact_name"
-        | b"customer_name"
-        | b"employee_name"
-        | b"card_holder"
-        | b"cardholder"
-        | b"cardholder_name"
-        | b"card_name"
-        | b"card_holder_name"
-        | b"holder_name"
-        | b"acc_holder_name"
-        | b"account_holder"
-        | b"account_holder_name"
-        | b"recipient_name"
-        | b"sender_name"
-        | b"buyer_name"
-        | b"payer_name"
-        | b"billing_name"
-        | b"shipping_name" => Field::Name,
-        b"name" | b"display_name" | b"complete_name" => Field::NameNearPerson,
-        b"street" | b"street_name" | b"address_line" | b"street_address" | b"address_street"
-        | b"private_street" | b"home_address" | b"billing_address" | b"shipping_address"
-        | b"delivery_address" | b"place_of_birth" => Field::Address,
-        b"address" | b"city" | b"zip" | b"zipcode" | b"zip_code" | b"postcode" | b"postal_code" => {
-            Field::AddressNearPerson
-        }
-        _ => return None,
-    };
+    let field =
+        match name {
+            b"firstname"
+            | b"lastname"
+            | b"surname"
+            | b"fullname"
+            | b"givenname"
+            | b"familyname"
+            | b"card_holder"
+            | b"cardholder"
+            | b"card_name"
+            | b"account_holder"
+            | b"spouse_complete_name"
+            | b"emergency_contact" => Field::Name,
+            b"name" | b"display_name" | b"complete_name" => Field::NameNearPerson,
+            b"street" | b"street_name" | b"address_line" | b"address_street"
+            | b"place_of_birth" => Field::Address,
+            b"address" | b"city" | b"zip" | b"zipcode" | b"zip_code" | b"postcode"
+            | b"postal_code" => Field::AddressNearPerson,
+            _ if is_name_of_person(name) => Field::Name,
+            _ if is_address_of_person(name) => Field::Address,
+            _ => return None,
+        };
     Some(field)
+}
+
+/// Recognises `first_name` and `invoice_partner_name`.
+fn is_name_of_person(name: &[u8]) -> bool {
+    let whose = name.strip_suffix(b"_name");
+    whose.is_some_and(|whose| {
+        matches!(
+            split_last_word(whose).1,
+            b"first"
+                | b"last"
+                | b"middle"
+                | b"full"
+                | b"given"
+                | b"family"
+                | b"maiden"
+                | b"partner"
+                | b"contact"
+                | b"customer"
+                | b"employee"
+                | b"holder"
+                | b"cardholder"
+                | b"recipient"
+                | b"sender"
+                | b"buyer"
+                | b"payer"
+                | b"shopper"
+                | b"billing"
+                | b"shipping"
+                | b"delivery"
+                | b"spouse"
+        )
+    })
+}
+
+/// Recognises `private_street` and `billing_zip_code`.
+fn is_address_of_person(name: &[u8]) -> bool {
+    const PARTS: [&[u8]; 7] = [
+        b"_street",
+        b"_address",
+        b"_city",
+        b"_zip",
+        b"_zip_code",
+        b"_postcode",
+        b"_postal_code",
+    ];
+    let mut owners = PARTS.iter().filter_map(|part| name.strip_suffix(*part));
+    name == b"street_address"
+        || owners.any(|owner| {
+            matches!(
+                split_last_word(owner).1,
+                b"private" | b"home" | b"billing" | b"shipping" | b"delivery"
+            )
+        })
 }
 
 /// Recognises the numbers of documents and the dates of birth, such as those of `hr.employee`.
@@ -307,12 +348,19 @@ fn identity(name: &[u8]) -> Option<Field> {
     let previous = split_last_word(head).1;
     let is_identity = match last {
         b"passport" | b"ssn" | b"ssnid" | b"sinid" | b"birthday" | b"birthdate" | b"dob"
-        | b"taxnumber" | b"vatnumber" => true,
+        | b"taxnumber" | b"vatnumber" | b"taxid" | b"vatid" => true,
         b"vat" => !SUMS.contains(&previous),
         b"id" => matches!(
             previous,
-            b"identification" | b"national" | b"personal" | b"passport"
+            b"identification"
+                | b"national"
+                | b"personal"
+                | b"passport"
+                | b"tax"
+                | b"vat"
+                | b"fiscal"
         ),
+        b"code" => previous == b"fiscal",
         b"no" => matches!(
             previous,
             b"identification" | b"passport" | b"visa" | b"permit"
@@ -348,35 +396,27 @@ fn by_words(name: &[u8]) -> Option<Field> {
     if last == b"pin" {
         return Some(Field::Pin);
     }
-    if is_password(last) {
+    if is_password(last) || (previous == b"pass" && matches!(last, b"phrase" | b"word" | b"code")) {
         return Some(Field::Password);
     }
     match last {
-        b"hash" | b"crypt" | b"new" | b"old" | b"current" | b"confirm" | b"confirmation"
-        | b"value" | b"plain"
-            if is_password(previous) =>
-        {
-            Some(Field::Password)
-        }
+        _ if is_kind_of_secret(last) && is_password(previous) => Some(Field::Password),
+        _ if is_kind_of_secret(last) && is_token(previous) => Some(Field::Token),
+        _ if is_token(last) => Some(Field::Token),
         b"credential" => Some(Field::Credentials),
         b"key" if is_secret_key(previous) => Some(Field::Token),
-        b"jwt" | b"otp" | b"totp" | b"csrf" | b"hmac" | b"signature" => Some(Field::Token),
+        b"code" if is_secret_code(previous) => Some(Field::Pin),
         b"phone" | b"mobile" | b"telephone" | b"fax" | b"msisdn" => Some(Field::Phone),
         b"number" | b"sanitized" if matches!(previous, b"phone" | b"mobile" | b"telephone") => {
             Some(Field::Phone)
         }
         b"email" | b"mail" => Some(Field::Email),
-        _ if ["token", "secret", "apikey"]
-            .iter()
-            .any(|end| last.ends_with(end.as_bytes())) =>
-        {
-            Some(Field::Token)
-        }
         _ => None,
     }
 }
 
 fn is_password(word: &[u8]) -> bool {
+    let word = word.strip_suffix(b"hash").unwrap_or(word);
     let endings = ["password", "passwd", "passphrase", "passcode", "pwd"];
     let has_ending = endings.iter().any(|end| word.ends_with(end.as_bytes()));
     has_ending
@@ -384,6 +424,40 @@ fn is_password(word: &[u8]) -> bool {
             word,
             b"pass" | b"dbpass" | b"userpass" | b"smtppass" | b"pin"
         )
+}
+
+fn is_token(word: &[u8]) -> bool {
+    let endings = ["token", "secret", "apikey"];
+    let has_ending = endings.iter().any(|end| word.ends_with(end.as_bytes()));
+    let joined = word.strip_suffix(b"key").filter(|head| !head.is_empty());
+    has_ending
+        || matches!(
+            word,
+            b"jwt" | b"otp" | b"totp" | b"csrf" | b"hmac" | b"signature"
+        )
+        || joined.is_some_and(is_secret_key)
+}
+
+/// Recognises the end of `password_hash`, `password_repeat` and `token_value`.
+fn is_kind_of_secret(word: &[u8]) -> bool {
+    matches!(
+        word,
+        b"hash"
+            | b"crypt"
+            | b"encrypted"
+            | b"digest"
+            | b"salt"
+            | b"new"
+            | b"old"
+            | b"current"
+            | b"confirm"
+            | b"confirmation"
+            | b"repeat"
+            | b"again"
+            | b"verify"
+            | b"value"
+            | b"plain"
+    )
 }
 
 fn is_secret_key(previous: &[u8]) -> bool {
@@ -395,16 +469,48 @@ fn is_secret_key(previous: &[u8]) -> bool {
             | b"access"
             | b"auth"
             | b"encryption"
+            | b"decryption"
             | b"account"
             | b"shared"
             | b"merchant"
             | b"master"
             | b"signing"
+            | b"signature"
             | b"webhook"
             | b"client"
+            | b"consumer"
+            | b"service"
+            | b"transaction"
+            | b"subscription"
+            | b"certificate"
+            | b"security"
+            | b"token"
+            | b"pass"
             | b"app"
             | b"license"
             | b"hmac"
+            | b"ssh"
+            | b"rsa"
+            | b"aes"
+            | b"crypt"
+            | b"fernet"
+    )
+}
+
+fn is_secret_code(previous: &[u8]) -> bool {
+    matches!(
+        previous,
+        b"otp"
+            | b"totp"
+            | b"mfa"
+            | b"tfa"
+            | b"2fa"
+            | b"sms"
+            | b"verification"
+            | b"security"
+            | b"backup"
+            | b"recovery"
+            | b"pin"
     )
 }
 
@@ -414,7 +520,7 @@ mod tests {
 
     #[test]
     fn sensitive_names_are_recognised() {
-        let cases: [(&[u8], Field); 28] = [
+        let cases: [(&[u8], Field); 51] = [
             (b"password", Field::Password),
             (b"new_password1", Field::Password),
             (b"db-passwd", Field::Password),
@@ -443,6 +549,29 @@ mod tests {
             (b"passport_id", Field::Identity),
             (b"partner_vat", Field::Identity),
             (b"birthday", Field::Identity),
+            (b"tax_id", Field::Identity),
+            (b"fiscalCode", Field::Identity),
+            (b"secretkey", Field::Token),
+            (b"accessKey", Field::Token),
+            (b"passkey", Field::Token),
+            (b"authorize_transaction_key", Field::Token),
+            (b"token_value", Field::Token),
+            (b"token_hash", Field::Token),
+            (b"password_repeat", Field::Password),
+            (b"pass_phrase", Field::Password),
+            (b"pwdhash", Field::Password),
+            (b"pass_code", Field::Password),
+            (b"otpCode", Field::Pin),
+            (b"security_code", Field::Pin),
+            (b"backup_codes", Field::Passwords),
+            (b"X-Openerp-Session-Id", Field::Session),
+            (b"given_name", Field::Name),
+            (b"shopperName", Field::Name),
+            (b"spouse_complete_name", Field::Name),
+            (b"emergency_contact", Field::Name),
+            (b"invoice_partner_name", Field::Name),
+            (b"private_city", Field::Address),
+            (b"billing_zip_code", Field::Address),
         ];
         for (name, field) in cases {
             assert_eq!(
@@ -456,7 +585,7 @@ mod tests {
 
     #[test]
     fn harmless_names_are_ignored() {
-        let names: [&[u8]; 17] = [
+        let names: [&[u8]; 25] = [
             b"token_type",
             b"password_policy_minlength",
             b"key",
@@ -474,6 +603,14 @@ mod tests {
             b"shipping",
             b"addresses",
             b"logins",
+            b"primary_key",
+            b"monkey",
+            b"new_value",
+            b"content_hash",
+            b"tax_code",
+            b"fiscal_position_id",
+            b"module_name",
+            b"delivery_date",
         ];
         for name in names {
             assert_eq!(classify(name), None, "{}", String::from_utf8_lossy(name));
@@ -510,7 +647,15 @@ mod tests {
             identification_number identity_number national_id national_number personal_id \
             passport_id passport_no passport_number social_security_number sinid vat_number \
             tax_number birth_date date_of_birth visa_no passport ssn ssnid vat birthday birthdate \
-            dob place_of_birth csrf hmac signature phone mobile telephone fax msisdn phone_number phone_sanitized \
+            dob place_of_birth tax_id vat_id fiscal_code fiscal_id taxid vatid \
+            given_name family_name givenname familyname maiden_name shopper_name spouse_name \
+            spouse_complete_name delivery_name emergency_contact private_city private_zip \
+            home_street billing_city shipping_postcode delivery_postal_code secret_key secretkey \
+            accesskey privatekey authkey pass_key service_key transaction_key signature_key \
+            consumer_key ssh_key aes_key token_value secret_hash token_digest password_repeat \
+            password_digest password_salt pass_phrase pass_word pass_code pwdhash otp_code \
+            verification_code sms_code mfa_code security_code backup_codes x_openerp_session_id \
+            csrf hmac signature phone mobile telephone fax msisdn phone_number phone_sanitized \
             email mail token secret apikey";
         let camel = |name: &str| {
             let mut words = name.split('_');

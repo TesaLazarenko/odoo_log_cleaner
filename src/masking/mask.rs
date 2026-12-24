@@ -1,7 +1,7 @@
 //! Replacing secrets with masks.
 
 use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
@@ -11,8 +11,9 @@ use sha2::Sha256;
 
 use crate::bytes::{Bytes, hex_pair};
 use crate::error::{Error, Result};
-use crate::kind::{Kind, KindNames};
-use crate::view::percent_code;
+use crate::masking::kind::{Kind, KindNames};
+use crate::masking::view::percent_code;
+use crate::writing::draft::Draft;
 
 const KEY_LENGTH: usize = 32;
 const LABEL_DIGITS: usize = 12;
@@ -56,23 +57,40 @@ impl Key {
     }
 
     pub(crate) fn read_or_create(path: &Path) -> Result<Self> {
+        if path.symlink_metadata().is_ok() {
+            return Self::read(path);
+        }
         let key = Self::random()?;
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)
-        {
-            Ok(mut file) => {
-                let mut text = to_hex(&key.0);
-                text.push('\n');
-                file.write_all(text.as_bytes())
-                    .map_err(Error::file("записати ключ", path))?;
-                Ok(key)
-            }
+        match key.create(path) {
+            Ok(()) => Ok(key),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => Self::read(path),
             Err(error) => Err(Error::file("створити ключ", path)(error)),
         }
+    }
+
+    /// Writes the whole key before its file gets the name, so nobody reads a part of it.
+    fn create(&self, path: &Path) -> io::Result<()> {
+        let text = to_hex(&self.0) + "\n";
+        let mut draft = Draft::beside(path)?;
+        draft.file.write_all(text.as_bytes())?;
+        draft.file.sync_all()?;
+        match draft.publish(path) {
+            Err(error) if error.kind() != ErrorKind::AlreadyExists => {
+                Self::create_without_links(path, &text)
+            }
+            result => result,
+        }
+    }
+
+    /// Some file systems, such as FAT, have no hard links.
+    fn create_without_links(path: &Path, text: &str) -> io::Result<()> {
+        let mut options = OpenOptions::new();
+        let mut file = options
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(text.as_bytes())
     }
 
     pub(crate) fn is_exposed(path: &Path) -> bool {

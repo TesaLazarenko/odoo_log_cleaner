@@ -8,12 +8,12 @@ use serde_json::json;
 use super::{Outcome, for_blocks, grouped};
 use crate::bytes::{Bytes, count_lines};
 use crate::detect::Rule;
-use crate::engine::{Block, Engine, Finding};
 use crate::error::Result;
-use crate::kind::Kind;
-use crate::parallel::in_order;
-use crate::record::Layout;
-use crate::source::{CHUNK, Source};
+use crate::log::record::Layout;
+use crate::masking::engine::{Block, Engine, Finding};
+use crate::masking::kind::Kind;
+use crate::reading::parallel::in_order;
+use crate::reading::source::{CHUNK, Source};
 
 #[derive(Clone, Copy)]
 pub(super) struct Style {

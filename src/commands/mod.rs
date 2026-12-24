@@ -16,17 +16,17 @@ pub(crate) mod unmount;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::archive::Packing;
 use crate::cli::ReadOptions;
-use crate::engine::{Block, Engine};
 use crate::error::{Error, Result};
-use crate::filter::Filter;
-use crate::kind::Kind;
-use crate::known::Collector;
-use crate::mask::Key;
-use crate::parallel::in_order;
-use crate::record::Format;
-use crate::source::{Jobs, Source};
+use crate::log::filter::Filter;
+use crate::log::record::Format;
+use crate::masking::engine::{Block, Engine};
+use crate::masking::kind::Kind;
+use crate::masking::known::Collector;
+use crate::masking::mask::Key;
+use crate::reading::archive::Packing;
+use crate::reading::parallel::in_order;
+use crate::reading::source::{Jobs, Source};
 
 pub(crate) enum Outcome {
     Done,

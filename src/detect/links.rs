@@ -14,6 +14,7 @@ const TAG_LIMIT: usize = 1024;
 const FORM_HEADERS_LIMIT: usize = 256;
 const ELEMENT_LIMIT: usize = 8192;
 const NAME_ATTRIBUTE_LIMIT: usize = 256;
+const SHORTEST_RANDOM_WORD: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Link {
@@ -45,6 +46,14 @@ pub(crate) fn link(text: &[u8], name: &Range<usize>) -> Option<(Link, usize)> {
     let next = text.skip(closed, is_blank);
     let spaced = next > closed;
     let after_gap = |from: usize| text.skip(from, is_gap);
+    if let Some(start) = value_without_sign(text, name, closed, in_quotes) {
+        let link = if in_quotes {
+            Link::Entry
+        } else {
+            Link::Operator
+        };
+        return Some((link, start));
+    }
     match text.at(next) {
         b'=' if text.at(next + 1) == b'>' => None,
         b'=' => {
@@ -73,6 +82,50 @@ pub(crate) fn link(text: &[u8], name: &Range<usize>) -> Option<(Link, usize)> {
         _ if spaced => argument(text, name, next).or_else(|| operator(text, next)),
         _ => None,
     }
+}
+
+/// Reads `password => 'x'`, `password -> x`, `Password is x1y2` and `PASSWORD 'x'`.
+fn value_without_sign(
+    text: &[u8],
+    name: &Range<usize>,
+    name_end: usize,
+    in_quotes: bool,
+) -> Option<usize> {
+    let sign = text.skip(name_end, is_blank);
+    let is_spaced = sign > name_end;
+    let rest = text.tail(sign);
+    let is_arrow = rest.starts_with(b"=>") || is_spaced && rest.starts_with(b"-> ");
+    let is_verb = is_spaced && rest.cut(0, 3).eq_ignore_ascii_case(b"is ");
+    let start = if is_arrow || is_verb {
+        text.skip(sign + 2, is_blank)
+    } else {
+        sign
+    };
+    let quoted = string(text, start);
+    let may_have_value = is_arrow || !in_quotes && is_spaced && (is_verb || quoted.is_some());
+    if !may_have_value {
+        return None;
+    }
+    let name = text.cut(name.start, name.end);
+    let field = classify(name).filter(|field| field.is_password_or_token())?;
+    let is_secret = if let Some(quoted) = quoted {
+        let is_keyword = name.iter().all(u8::is_ascii_uppercase);
+        is_arrow
+            || is_keyword
+            || !text
+                .cut(quoted.start, quoted.end)
+                .iter()
+                .any(|&byte| is_blank(byte))
+    } else {
+        is_arrow && field.is_password() || is_random_word(text, start)
+    };
+    let is_header = field == Field::Authorization;
+    (is_secret && !is_header && !is_name_with_value(text, start, false)).then_some(start)
+}
+
+fn is_random_word(text: &[u8], start: usize) -> bool {
+    let word = text.cut(start, text.skip(start, |byte| byte > b' '));
+    word.len() >= SHORTEST_RANDOM_WORD && word.iter().any(u8::is_ascii_digit)
 }
 
 fn is_gap(byte: u8) -> bool {
@@ -193,7 +246,8 @@ pub(super) fn skip_type_tags(text: &[u8], start: usize) -> usize {
 /// Reads a field of a form: `form-data; name="password"⏎⏎value`.
 fn form_part(text: &[u8], name: &Range<usize>) -> Option<usize> {
     const GAPS: [&[u8]; 4] = [b"\r\n\r\n", b"\n\n", b"\\r\\n\\r\\n", b"\\n\\n"];
-    let open = text.skip_back(name.start - 1, |byte| byte == b'\\');
+    let quote = name.start.checked_sub(1)?;
+    let open = text.skip_back(quote, |byte| byte == b'\\');
     if text.before(open) != b'=' {
         return None;
     }
@@ -532,8 +586,8 @@ fn trim_space(text: &[u8], start: usize, end: usize) -> usize {
 mod tests {
     use super::super::values::{Ending, Quoted};
     use super::*;
-    use crate::prefix::Prefix;
-    use crate::view::View;
+    use crate::log::prefix::Prefix;
+    use crate::masking::view::View;
 
     fn place(text: &[u8], name: &[u8]) -> Range<usize> {
         let start = memmem::find(text, name).unwrap();

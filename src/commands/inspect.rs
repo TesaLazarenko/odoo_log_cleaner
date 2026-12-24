@@ -11,11 +11,11 @@ use clap::Args;
 
 use super::{for_blocks, learn, open};
 use crate::cli::{ReadOptions, RuleOptions};
-use crate::engine::{Block, Engine};
 use crate::error::Result;
-use crate::filter::{Filter, FilterOptions};
-use crate::mask::{Key, Mode};
-use crate::source::Source;
+use crate::log::filter::{Filter, FilterOptions};
+use crate::masking::engine::{Block, Engine};
+use crate::masking::mask::{Key, Mode};
+use crate::reading::source::Source;
 use stats::Stats;
 
 #[derive(Debug, Args)]

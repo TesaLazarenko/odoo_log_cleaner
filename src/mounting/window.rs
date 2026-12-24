@@ -9,13 +9,13 @@ use std::thread;
 use std::time::Instant;
 
 use crate::bytes::Bytes;
-use crate::engine::Engine;
 use crate::error::{Error, Result};
-use crate::feed::{SILENCE, Tail};
-use crate::parallel::lock;
-use crate::record::{Format, Layout};
-use crate::source::{SAMPLE, Source};
-use crate::text::{BLOCK, Text};
+use crate::log::record::{Format, Layout};
+use crate::masking::engine::Engine;
+use crate::reading::feed::{SILENCE, Tail};
+use crate::reading::parallel::lock;
+use crate::reading::source::{SAMPLE, Source};
+use crate::reading::text::{BLOCK, Text};
 
 const CACHE_LIMIT: usize = 64 << 20;
 const CACHE_FOR_READING_AHEAD: usize = CACHE_LIMIT / 4;
@@ -444,9 +444,9 @@ mod tests {
 
     use super::*;
     use crate::config::Settings;
-    use crate::known::Collector;
-    use crate::mask::{Key, Mode};
-    use crate::source::Source;
+    use crate::masking::known::Collector;
+    use crate::masking::mask::{Key, Mode};
+    use crate::reading::source::Source;
 
     struct Log(PathBuf);
 
@@ -639,7 +639,7 @@ mod tests {
         window.visible_size().unwrap();
         log.append("odoo-1  | 2026-12-22 16:05:02,100 27 INFO db odoo.x: one\n");
         window.visible_size().unwrap();
-        assert_eq!(window.layout().prefix, crate::prefix::Prefix::Compose);
+        assert_eq!(window.layout().prefix, crate::log::prefix::Prefix::Compose);
     }
 
     #[test]
@@ -730,7 +730,7 @@ mod tests {
         let log = Log::new("dictionary", &text);
         let mut engine = engine();
         let mut known = Collector::default();
-        known.add(b"Zx81mKq20vTr", crate::kind::Kind::Token);
+        known.add(b"Zx81mKq20vTr", crate::masking::kind::Kind::Token);
         engine.set_known(known);
         let window = log.window(&Arc::new(engine));
         wait_for_size(&window, text.len());

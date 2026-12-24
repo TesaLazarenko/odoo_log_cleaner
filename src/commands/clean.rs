@@ -7,12 +7,14 @@ use clap::Args;
 
 use super::{Summary, clean_blocks, grouped, key, learn, open};
 use crate::cli::{ReadOptions, RuleOptions, choose_mode};
-use crate::engine::Engine;
+use crate::config::Settings;
 use crate::error::{Error, Result};
-use crate::filter::{Filter, FilterOptions};
-use crate::mask::Mode;
-use crate::source::Source;
-use crate::target::{Target, is_same_file};
+use crate::log::filter::{Filter, FilterOptions};
+use crate::masking::engine::Engine;
+use crate::masking::mask::Mode;
+use crate::reading::source::Source;
+use crate::writing::draft::remove_on_signals;
+use crate::writing::target::{Target, is_same_file, replaceable};
 
 #[derive(Debug, Args)]
 pub(crate) struct Options {
@@ -22,10 +24,10 @@ pub(crate) struct Options {
     /// Куди записати результат; для кількох логів – папка. Назва на .gz або .zst – стиснути
     #[arg(short, long, value_name = "ШЛЯХ", required_unless_present = "in_place")]
     output: Option<PathBuf>,
-    /// Замінити оригінал
+    /// Замінити оригінал; разом із відбором записів потребує --force
     #[arg(long, conflicts_with = "output")]
     in_place: bool,
-    /// Перезаписати наявний файл
+    /// Перезаписати наявний файл; із --in-place і відбором – лишити в лозі тільки відібране
     #[arg(long)]
     force: bool,
     /// Чим замінювати значення; типово label
@@ -48,14 +50,25 @@ pub(crate) struct Options {
 pub(crate) fn run(options: &Options) -> Result<()> {
     let settings = options.rules.settings()?;
     let filter = Filter::new(&options.filter, settings.zone.as_ref())?;
+    if options.in_place && !filter.is_empty() && !options.force {
+        return Err(Error::Invalid(
+            "--in-place із відбором видалить з оригіналу всі інші записи; якщо це потрібно, \
+            додайте --force, а якщо ні – запишіть результат в інший файл через -o"
+                .to_owned(),
+        ));
+    }
     let period = filter.period();
     let sources = open(&options.files, &options.read, &filter)?;
     let outputs = outputs(options)?;
+    for output in &outputs {
+        refuse_own_files(output, options, &settings)?;
+    }
     let key = key(options.key_file.as_deref())?;
     let mode = choose_mode(options.mode, settings.mode);
     let mut engine = settings.engine(mode, &key)?;
     engine.set_filter(filter);
     let threads = options.read.threads();
+    remove_on_signals();
     if let Some(period) = period {
         eprintln!("Записи за час (UTC): {period}");
     }
@@ -70,6 +83,27 @@ pub(crate) fn run(options: &Options) -> Result<()> {
         let summary = clean(&engine, source, threads, &mut target)?;
         target.finish()?;
         report(&engine, path, &summary);
+    }
+    Ok(())
+}
+
+/// Protects the key, the settings and the list of values from being replaced with a log.
+fn refuse_own_files(output: &Output, options: &Options, settings: &Settings) -> Result<()> {
+    let Output::File(output) = output else {
+        return Ok(());
+    };
+    let own = [
+        (options.key_file.as_deref(), "ключ міток"),
+        (settings.path.as_deref(), "файл налаштувань"),
+        (options.rules.known_values(), "список значень"),
+    ];
+    for (path, title) in own {
+        if path.is_some_and(|path| is_same_file(output, path)) {
+            let output = output.display();
+            return Err(Error::Invalid(format!(
+                "{output} – це {title}; оберіть іншу назву для результату"
+            )));
+        }
     }
     Ok(())
 }
@@ -123,6 +157,7 @@ fn outputs(options: &Options) -> Result<Vec<Output>> {
                 "{path} і {other} ведуть до одного файлу"
             )));
         }
+        replaceable(&path, options.force)?;
         paths.push(path);
     }
     Ok(paths.into_iter().map(Output::File).collect())

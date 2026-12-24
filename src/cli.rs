@@ -1,7 +1,7 @@
 //! Command-line interface.
 
 use std::io::{self, ErrorKind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::thread;
 
@@ -12,8 +12,8 @@ use crate::commands::{Outcome, check, clean, inspect, label, rules, scan, stream
 use crate::commands::{mount, unmount};
 use crate::config::Settings;
 use crate::error::{Error, Result};
-use crate::mask::Mode;
-use crate::record::{Format, Layout};
+use crate::log::record::{Format, Layout};
+use crate::masking::mask::Mode;
 
 /// Робота з логами Odoo: огляд, пошук чутливих даних і їх маскування.
 #[derive(Debug, Parser)]
@@ -90,6 +90,10 @@ impl RuleOptions {
     pub(crate) fn settings(&self) -> Result<Settings> {
         Settings::load(self.config.as_deref(), self.known_values.as_deref())
     }
+
+    pub(crate) fn known_values(&self) -> Option<&Path> {
+        self.known_values.as_deref()
+    }
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -117,7 +121,9 @@ impl From<FormatName> for Format {
 /// Returns 0 on success, 1 when `scan` or `check` found secrets and 2 on failure.
 pub fn run() -> ExitCode {
     let output = &mut io::stdout().lock();
-    let result: Result<Outcome> = match Cli::parse().command {
+    let command = Cli::parse().command;
+    let is_answer_in_code = matches!(command, Command::Scan(_) | Command::Check(_));
+    let result: Result<Outcome> = match command {
         Command::Inspect(options) => inspect::run(&options, output).map(|()| Outcome::Done),
         Command::Scan(options) => scan::run(&options, output),
         Command::Clean(options) => clean::run(&options).map(|()| Outcome::Done),
@@ -133,7 +139,7 @@ pub fn run() -> ExitCode {
     match result {
         Ok(Outcome::Done) => ExitCode::SUCCESS,
         Ok(Outcome::SecretsFound) => ExitCode::from(1),
-        Err(error) if is_reader_gone(&error) => ExitCode::SUCCESS,
+        Err(error) if is_reader_gone(&error) && !is_answer_in_code => ExitCode::SUCCESS,
         Err(Error::Reported) => ExitCode::from(2),
         Err(error) => {
             eprintln!("Помилка: {error}");

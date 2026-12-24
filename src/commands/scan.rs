@@ -9,8 +9,8 @@ use super::report::{Report, Style};
 use super::{Outcome, learn, open};
 use crate::cli::{ReadOptions, RuleOptions};
 use crate::error::Result;
-use crate::filter::{Filter, FilterOptions};
-use crate::mask::{Key, Mode};
+use crate::log::filter::{Filter, FilterOptions};
+use crate::masking::mask::{Key, Mode};
 
 #[derive(Debug, Args)]
 pub(crate) struct Options {

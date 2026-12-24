@@ -4,9 +4,9 @@ use clap::{Args, ValueEnum};
 use jiff::tz::TimeZone;
 use regex::bytes::Regex;
 
-use crate::entry::{Entry, Topic};
 use crate::error::{Error, Result};
-use crate::time::{self, Rounding};
+use crate::log::entry::{Entry, Topic};
+use crate::log::time::{self, Rounding};
 
 #[derive(Debug, Default, Args)]
 #[command(next_help_heading = "Відбір записів")]
@@ -198,7 +198,7 @@ fn level(name: &str) -> Level {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::record::Layout;
+    use crate::log::record::Layout;
 
     const RECORD: &str = "2026-12-22 16:26:04,108 34 WARNING odoo18 odoo.addons.sale.models.x: Hi";
 

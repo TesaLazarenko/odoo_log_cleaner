@@ -20,10 +20,10 @@ use super::{key, learn, open};
 use crate::bytes::Bytes;
 use crate::cli::{ReadOptions, RuleOptions};
 use crate::error::{Error, Result};
-use crate::filter::Filter;
-use crate::folder::{Folder, Log, refuse_archive};
-use crate::mask::Mode;
-use crate::source::Source;
+use crate::log::filter::Filter;
+use crate::masking::mask::Mode;
+use crate::mounting::folder::{Folder, Log, refuse_archive};
+use crate::reading::source::Source;
 
 const MOST_SERVING_THREADS: usize = 8;
 const READY: u8 = 0;

@@ -11,8 +11,8 @@ use super::shapes::{is_email, scheme_length};
 use super::values::{self, Ending};
 use super::{Method, Page, Rule, Span, Surroundings};
 use crate::bytes::{Bytes, is_blank, is_quote, is_token, is_word, skip_escape};
-use crate::kind::Kind;
-use crate::mask::mask_length;
+use crate::masking::kind::Kind;
+use crate::masking::mask::mask_length;
 
 const TEXT_LIMIT: usize = 200;
 const LINE_LIMIT: usize = 4096;
@@ -65,6 +65,16 @@ pub(super) fn read(
     if field == Field::Credentials && arguments_of_credentials(page, start) {
         return;
     }
+    if field.may_hold_fields() && link == Link::Operator {
+        let pairs = values::pairs(text, start);
+        if !pairs.is_empty() {
+            let names = pairs.iter().map(|pair| pair.name.clone());
+            for name in names.filter(|name| is_random_word(text, name.start)) {
+                value(page, field, name);
+            }
+            return parts(page, field, pairs);
+        }
+    }
     let start = match argument_of_calls(text, link, field, start) {
         Argument::Start(start) => start,
         Argument::Whole(range) => return value(page, field, range),
@@ -75,20 +85,42 @@ pub(super) fn read(
             return;
         }
     };
+    value_at(page, field, name, link, start);
+}
+
+/// Reads the value of any form that starts at `start`.
+fn value_at(page: &mut Page<'_>, field: Field, name: &Range<usize>, link: Link, start: usize) {
+    let text = page.text;
     if let Some(range) = values::triple_quoted(text, start) {
         value(page, field, range);
     } else if let Some(quoted) = values::string(text, start) {
         if !is_table_of_column(text, quoted) {
             value(page, field, quoted.range());
         }
-    } else if field.may_hold_fields() && starts_structure(text, link, start) {
+    } else if field.is_password_or_token() && starts_structure(text, field, link, start) {
         let (items, _) = items(page, field, start);
-        parts(page, field, items);
+        if field.may_hold_fields() || !is_description_of_field(text, &items) {
+            parts(page, field, items);
+        }
     } else if starts_list(text, link, start) {
         list(page, field, start);
-    } else if text.at(start) != b'{' && mask_length(text.tail(start)).is_none() {
+    } else if may_start_value(text, field, start) {
         bare(page, field, name, link, start);
     }
+}
+
+/// Recognises `{'type': 'char', 'string': 'New Password'}` of `fields_get`.
+fn is_description_of_field(text: &[u8], items: &[values::Item]) -> bool {
+    const TYPES: [&[u8]; 6] = [b"char", b"text", b"html", b"binary", b"json", b"boolean"];
+    let part = |range: &Range<usize>| text.cut(range.start, range.end);
+    let mut items = items.iter();
+    items.any(|item| part(&item.name) == b"type" && TYPES.contains(&part(&item.content)))
+}
+
+/// Tells a password that begins with a bracket and a mask from other brackets.
+fn may_start_value(text: &[u8], field: Field, start: usize) -> bool {
+    let is_structure = text.at(start) == b'{' && !field.is_password();
+    !is_structure && mask_length(text.tail(start)).is_none()
 }
 
 pub(super) fn whole(page: &mut Page<'_>, field: Field, around: &Surroundings<'_>) {
@@ -284,15 +316,36 @@ fn parts(page: &mut Page<'_>, outer: Field, items: Vec<values::Item>) {
         if own.is_some_and(|own| outer != Field::Credentials || hides(own, found)) {
             continue;
         }
-        let is_code = found.len() >= SHORTEST_PIN && found.iter().all(u8::is_ascii_digit);
-        match outer {
-            Field::Passwords if item.is_quoted || is_code => {
-                value(page, Field::Password, item.content);
-            }
-            Field::Passwords => {}
-            _ if item.is_quoted || outer == Field::Credentials => value(page, outer, item.content),
-            _ => {}
+        if !(item.is_quoted || is_bare_part(page.text, outer, &item.content)) {
+            continue;
         }
+        let field = match outer {
+            Field::Passwords => Field::Password,
+            Field::Tokens => Field::Token,
+            _ => outer,
+        };
+        value(page, field, item.content);
+    }
+}
+
+/// Tells a secret without quotes from a small number, an option and a name in a line of code.
+fn is_bare_part(text: &[u8], outer: Field, part: &Range<usize>) -> bool {
+    let found = text.cut(part.start, part.end);
+    if outer == Field::Credentials {
+        return true;
+    }
+    let is_word = found.iter().any(u8::is_ascii_alphanumeric) && !found.starts_with(b"-");
+    if !is_word || is_quote(text.at(part.end)) {
+        return false;
+    }
+    let is_number = found.iter().all(u8::is_ascii_digit);
+    let has_digit = found.iter().any(u8::is_ascii_digit);
+    if !outer.is_password() {
+        has_digit && !is_count(found)
+    } else if is_number {
+        found.len() >= SHORTEST_PIN
+    } else {
+        !is_source_of_traceback(text, part.start)
     }
 }
 
@@ -327,7 +380,12 @@ fn starts_list(text: &[u8], link: Link, start: usize) -> bool {
 }
 
 /// Tells a list or a dictionary of secrets from a password that begins with a bracket.
-fn starts_structure(text: &[u8], link: Link, start: usize) -> bool {
+fn starts_structure(text: &[u8], field: Field, link: Link, start: usize) -> bool {
+    if !field.may_hold_fields() {
+        let first = text.skip(start + 1, |byte| byte.is_ascii_whitespace());
+        let is_dictionary = text.at(start) == b'{' && values::string(text, first).is_some();
+        return is_dictionary || starts_list(text, link, start);
+    }
     let may_be_password = matches!(link, Link::Assignment | Link::Colon);
     let is_open = |byte: u8| matches!(byte, b'[' | b'(');
     let is_close = |byte: u8| matches!(byte, b']' | b')');
@@ -488,7 +546,10 @@ fn password(page: &mut Page<'_>, field: Field, range: Range<usize>) {
     let is_quoted = is_quote(page.text.before(range.start));
     let (is_secret, name) = match field {
         Field::Passwords => (is_quoted || !is_count(found), "password"),
-        Field::Pin => (found.iter().any(u8::is_ascii_digit), "pin"),
+        Field::Pin => (
+            found.len() > LINE_LIMIT || found.iter().any(u8::is_ascii_digit),
+            "pin",
+        ),
         _ => (true, "password"),
     };
     if is_secret {

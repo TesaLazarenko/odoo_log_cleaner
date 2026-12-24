@@ -11,10 +11,10 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::archive::unpack;
 use crate::bytes::Bytes;
 use crate::error::{Error, Result};
-use crate::source::{CHUNK, FileId};
+use crate::reading::archive::unpack;
+use crate::reading::source::{CHUNK, FileId};
 
 pub(crate) const SILENCE: Duration = Duration::from_millis(200);
 const PAUSE: Duration = Duration::from_millis(50);

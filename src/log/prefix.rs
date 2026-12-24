@@ -5,10 +5,12 @@ use std::ops::Range;
 use memchr::memmem;
 
 use crate::bytes::{Bytes, has_shape, is_token};
-use crate::mask::mask_length;
+use crate::masking::mask::mask_length;
 
 pub(crate) const PREFIX_LIMIT: usize = 512;
 const DOCKER_JSON: &[u8] = b"{\"log\":\"";
+/// Windows puts it at the start of a text.
+const UTF8_MARK: &[u8] = b"\xef\xbb\xbf";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Prefix {
@@ -36,7 +38,8 @@ impl Prefix {
     ];
 
     pub(crate) fn length(self, line: &[u8]) -> usize {
-        let line = line.cut(0, PREFIX_LIMIT);
+        let mark = mark_length(line);
+        let line = line.cut(mark, PREFIX_LIMIT);
         let found = match self {
             Self::None => None,
             Self::Compose => compose(line).map(|next| moment(line, next).unwrap_or(next)),
@@ -44,18 +47,22 @@ impl Prefix {
             Self::Journal => journal(line),
             Self::DockerJson => line.starts_with(DOCKER_JSON).then_some(DOCKER_JSON.len()),
         };
-        found.unwrap_or(0)
+        mark + found.unwrap_or(0)
     }
 
     /// Returns the places of the names of the container, the computer and the service.
     pub(crate) fn names(self, line: &[u8]) -> Vec<Range<usize>> {
-        let line = line.cut(0, PREFIX_LIMIT);
-        let length = self.length(line);
-        match self {
-            Self::Compose if length > 0 => vec![container(line)],
+        let mark = mark_length(line);
+        let line = line.cut(mark, PREFIX_LIMIT);
+        let names = match self {
+            Self::Compose if self.length(line) > 0 => vec![container(line)],
             Self::Journal => journal_names(line).map_or_else(Vec::new, Vec::from),
             Self::None | Self::Compose | Self::Time | Self::DockerJson => Vec::new(),
-        }
+        };
+        let names = names.into_iter();
+        names
+            .map(|name| mark + name.start..mark + name.end)
+            .collect()
     }
 
     pub(crate) fn lines_of(self, record: &[u8]) -> Lines {
@@ -88,6 +95,14 @@ impl Prefix {
             Self::Journal => Some("вивід journald"),
             Self::DockerJson => Some("файл Docker json-file"),
         }
+    }
+}
+
+fn mark_length(line: &[u8]) -> usize {
+    if line.starts_with(UTF8_MARK) {
+        UTF8_MARK.len()
+    } else {
+        0
     }
 }
 

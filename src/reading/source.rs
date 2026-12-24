@@ -8,15 +8,15 @@ use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::archive::{Packing, ZSTD_MAGIC, check_is_text, unpack};
 use crate::bytes::Bytes;
-use crate::cutter::Cutter;
-use crate::engine::Block;
-use crate::entry::Entry;
 use crate::error::{Error, Result};
-use crate::filter::{Filter, is_after, is_before};
-use crate::record::{Layout, Records, next_record};
-use crate::text::{BLOCK, Beginning, Text, too_long};
+use crate::log::entry::Entry;
+use crate::log::filter::{Filter, is_after, is_before};
+use crate::log::record::{Layout, Records, next_record};
+use crate::masking::engine::Block;
+use crate::reading::archive::{Packing, ZSTD_MAGIC, check_is_text, unpack};
+use crate::reading::cutter::Cutter;
+use crate::reading::text::{BLOCK, Beginning, Text, too_long};
 
 pub(crate) const CHUNK: usize = 1 << 20;
 pub(crate) const SAMPLE: usize = 1 << 20;

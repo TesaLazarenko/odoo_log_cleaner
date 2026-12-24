@@ -5,15 +5,15 @@ use std::ops::Range;
 
 use crate::bytes::Bytes;
 use crate::detect::{Detector, Method, SHORTEST_PIN, Span, Surroundings};
-use crate::entry::Entry;
-use crate::filter::Filter;
-use crate::json;
-use crate::kind::Kind;
-use crate::known::{Collector, Known};
-use crate::mask::{Masker, Mode, Secret};
-use crate::prefix::{Lines, Prefix};
-use crate::record::{Format, Header, Layout, Records};
-use crate::view::View;
+use crate::log::entry::Entry;
+use crate::log::filter::Filter;
+use crate::log::json;
+use crate::log::prefix::{Lines, Prefix};
+use crate::log::record::{Format, Header, Layout, Records};
+use crate::masking::kind::Kind;
+use crate::masking::known::{Collector, Known};
+use crate::masking::mask::{Masker, Mode, Secret};
+use crate::masking::view::View;
 
 pub(crate) struct Block {
     pub(crate) data: Vec<u8>,
@@ -111,10 +111,11 @@ fn keep_number(mut mask: Vec<u8>) -> Vec<u8> {
 /// such as `3D`.
 fn merge(found: &mut Vec<Finding>, others: Vec<Finding>) {
     const LONGEST_CODE_REMAINS: usize = 3;
-    let known: Vec<Range<usize>> = found
-        .iter()
-        .flat_map(|finding| finding.pieces.iter().cloned())
-        .collect();
+    let known = joined(
+        found
+            .iter()
+            .flat_map(|finding| finding.pieces.iter().cloned()),
+    );
     let missed = |finding: &Finding| {
         let pieces = finding.pieces.iter();
         let uncovered = pieces.map(|piece| piece.len() - covered(&known, piece));
@@ -153,6 +154,20 @@ fn names_around_message(record: &[u8], layout: Layout) -> Vec<Range<usize>> {
         }
     }
     places
+}
+
+/// Joins the ranges that overlap.
+fn joined(ranges: impl Iterator<Item = Range<usize>>) -> Vec<Range<usize>> {
+    let mut ranges: Vec<_> = ranges.collect();
+    ranges.sort_by_key(|range| range.start);
+    let mut joined: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        match joined.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => joined.push(range),
+        }
+    }
+    joined
 }
 
 fn covered(ranges: &[Range<usize>], piece: &Range<usize>) -> usize {
@@ -572,8 +587,8 @@ mod tests {
     use super::*;
     use crate::config::Settings;
     use crate::detect::Rule;
-    use crate::filter::FilterOptions;
-    use crate::mask::Key;
+    use crate::log::filter::FilterOptions;
+    use crate::masking::mask::Key;
 
     fn engine() -> Engine {
         let key = Key::random().unwrap();
@@ -1015,5 +1030,13 @@ mod tests {
     fn text_before_all_records_is_not_chosen() {
         let text = "banner\n2026-12-22 16:05:02,100 27 ERROR db odoo.x: Failed\n";
         assert_eq!(chosen_errors(text, 0..text.len()), &text[7..]);
+    }
+
+    #[test]
+    fn nested_pieces_are_counted_once() {
+        let ranges = [0..10, 2..4, 3..12, 20..22].into_iter();
+        let known = joined(ranges);
+        assert_eq!(known, [0..12, 20..22]);
+        assert_eq!(covered(&known, &(1..21)), 12);
     }
 }

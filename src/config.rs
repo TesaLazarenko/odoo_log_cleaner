@@ -1,6 +1,7 @@
 //! Settings from `olc.toml` and the options that affect the rules.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use jiff::tz::TimeZone;
@@ -8,11 +9,11 @@ use regex::bytes::Regex;
 use serde::Deserialize;
 
 use crate::detect::{CustomRule, Detector};
-use crate::engine::Engine;
 use crate::error::{Error, Result};
-use crate::kind::{Kind, KindNames};
-use crate::mask::{Key, Masker, Mode};
-use crate::time;
+use crate::log::time;
+use crate::masking::engine::Engine;
+use crate::masking::kind::{Kind, KindNames};
+use crate::masking::mask::{Key, Masker, Mode};
 
 const DEFAULT_PATH: &str = "olc.toml";
 
@@ -54,8 +55,7 @@ impl Settings {
         config_path: Option<&Path>,
         known_values_path: Option<&Path>,
     ) -> Result<Self> {
-        let default = Path::new(DEFAULT_PATH);
-        let path = config_path.or_else(|| default.exists().then_some(default));
+        let path = config_path.or_else(default_path);
         let mut settings = match path {
             Some(path) => {
                 let text = fs::read_to_string(path).map_err(Error::file("прочитати", path))?;
@@ -67,12 +67,7 @@ impl Settings {
             None => Self::default(),
         };
         if let Some(path) = known_values_path {
-            let text = fs::read(path).map_err(Error::file("прочитати", path))?;
-            let lines = text.split(|&byte| byte == b'\n').map(<[u8]>::trim_ascii);
-            settings.known_values = lines
-                .filter(|line| !line.is_empty())
-                .map(<[u8]>::to_vec)
-                .collect();
+            settings.known_values = known_values(path)?;
         }
         Ok(settings)
     }
@@ -110,6 +105,36 @@ impl Settings {
         let masker = Masker::new(mode, key, self.names)?;
         Ok(Engine::new(detector, masker, self.allowed, self.disabled))
     }
+}
+
+/// Returns the settings of the current folder and tells the user about them.
+fn default_path<'a>() -> Option<&'a Path> {
+    let path = Path::new(DEFAULT_PATH);
+    let is_missing = path
+        .symlink_metadata()
+        .is_err_and(|error| error.kind() == ErrorKind::NotFound);
+    if is_missing {
+        return None;
+    }
+    eprintln!("Налаштування: {DEFAULT_PATH} з поточної папки.");
+    Some(path)
+}
+
+fn known_values(path: &Path) -> Result<Vec<Vec<u8>>> {
+    let data = fs::read(path).map_err(Error::file("прочитати", path))?;
+    let text = str::from_utf8(&data)
+        .ok()
+        .filter(|text| !text.contains('\0'));
+    let text = text.ok_or_else(|| {
+        let path = path.display();
+        Error::Invalid(format!("{path}: список значень має бути текстом у UTF-8"))
+    })?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let values = text.lines().map(|line| line.trim_ascii().as_bytes());
+    Ok(values
+        .filter(|value| !value.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect())
 }
 
 fn rule(entry: Entry, kind: Kind) -> Result<CustomRule> {

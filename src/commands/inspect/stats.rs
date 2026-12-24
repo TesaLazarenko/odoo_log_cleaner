@@ -6,12 +6,12 @@ use std::io::Write;
 
 use serde_json::{Value, json};
 
-use crate::access::Request;
 use crate::commands::grouped;
-use crate::entry::{Entry, Topic};
 use crate::error::Result;
-use crate::record::{Format, Layout, Records};
-use crate::source::Source;
+use crate::log::access::Request;
+use crate::log::entry::{Entry, Topic};
+use crate::log::record::{Format, Layout, Records};
+use crate::reading::source::Source;
 
 const MOST_NAMES: usize = 100_000;
 
@@ -242,6 +242,7 @@ impl Stats {
             };
             let (count, mean) = (grouped(route.count), shown(route.mean()));
             let longest = shown(route.longest);
+            let name = printable(name);
             writeln!(output, "  {count:>12} {mean:>10} {longest:>10}  {name}")?;
         }
         if self.slowest.is_empty() {
@@ -249,7 +250,7 @@ impl Stats {
         }
         writeln!(output, "\nНайповільніші запити, с")?;
         for (seconds, name) in self.slowest.iter().take(top) {
-            writeln!(output, "  {seconds:>12.3}  {name}")?;
+            writeln!(output, "  {seconds:>12.3}  {}", printable(name))?;
         }
         Ok(())
     }
@@ -322,12 +323,17 @@ fn largest(counts: &Counts, top: usize) -> Vec<(&String, u64)> {
 
 fn names(counts: &Counts, top: usize) -> String {
     let rows = largest(counts, top);
-    let names: Vec<&str> = rows.iter().map(|(name, _)| name.as_str()).collect();
+    let names: Vec<String> = rows.iter().map(|(name, _)| printable(name)).collect();
     if names.is_empty() {
         "не вказано".to_owned()
     } else {
         names.join(", ")
     }
+}
+
+/// Drops the codes with which a log could control the terminal.
+fn printable(name: &str) -> String {
+    name.chars().filter(|letter| !letter.is_control()).collect()
 }
 
 fn table(output: &mut dyn Write, title: &str, counts: &Counts, top: usize) -> Result<()> {
@@ -336,7 +342,7 @@ fn table(output: &mut dyn Write, title: &str, counts: &Counts, top: usize) -> Re
     }
     writeln!(output, "\n{title}")?;
     for (name, number) in largest(counts, top) {
-        writeln!(output, "  {:>12}  {name}", grouped(number))?;
+        writeln!(output, "  {:>12}  {}", grouped(number), printable(name))?;
     }
     if counts.len() > top {
         writeln!(

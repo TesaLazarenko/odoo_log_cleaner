@@ -30,7 +30,11 @@ pub(super) enum Place {
     PathToken,
     SlackHook,
     TelegramBot,
+    TelegramToken,
+    SignedLink,
+    IdentifiedBy,
     UniqueKey,
+    FailingRow,
     SqlInsert,
     SqlBatch,
     Base64Body,
@@ -49,8 +53,25 @@ pub(super) enum SecretPrefix {
         beginning: &'static [u8],
         least_run: u8,
     },
-    Hash,
+    Hash {
+        least_length: u8,
+        has_colons: bool,
+    },
     PrivateKey,
+}
+
+const fn hash(least_length: u8) -> SecretPrefix {
+    SecretPrefix::Hash {
+        least_length,
+        has_colons: false,
+    }
+}
+
+const fn hash_with_colons(least_length: u8) -> SecretPrefix {
+    SecretPrefix::Hash {
+        least_length,
+        has_colons: true,
+    }
 }
 
 const fn service(least_rest: u8) -> SecretPrefix {
@@ -64,7 +85,7 @@ const fn random(beginning: &'static [u8], least_run: u8) -> SecretPrefix {
     }
 }
 
-const PLACES: [(&str, Place); 38] = [
+const PLACES: [(&str, Place); 44] = [
     ("change_password(", Place::PasswordArguments),
     ("set_password(", Place::PasswordArguments),
     ("check_identity(", Place::PasswordArguments),
@@ -98,23 +119,39 @@ const PLACES: [(&str, Place); 38] = [
     ("hooks.slack.com/services/", Place::SlackHook),
     ("/services/t", Place::SlackHook),
     ("api.telegram.org/bot", Place::TelegramBot),
+    (":aa", Place::TelegramToken),
+    ("?sig=", Place::SignedLink),
+    ("&sig=", Place::SignedLink),
+    ("&amp;sig=", Place::SignedLink),
+    ("identified by ", Place::IdentifiedBy),
     ("key (", Place::UniqueKey),
+    ("failing row contains (", Place::FailingRow),
     ("insert into ", Place::SqlInsert),
     ("(values (", Place::SqlBatch),
     ("transfer-encoding: base64", Place::Base64Body),
     ("curl", Place::Curl),
 ];
 
-const PREFIXES: [(&str, SecretPrefix); 55] = [
+const PREFIXES: [(&str, SecretPrefix); 71] = [
     ("eyj", SecretPrefix::Jwt),
     ("bearer ", SecretPrefix::AuthScheme),
     ("basic ", SecretPrefix::AuthScheme),
-    ("$pbkdf2", SecretPrefix::Hash),
-    ("$argon2", SecretPrefix::Hash),
-    ("$2a$", SecretPrefix::Hash),
-    ("$2b$", SecretPrefix::Hash),
-    ("$2y$", SecretPrefix::Hash),
-    ("$6$", SecretPrefix::Hash),
+    ("$pbkdf2", hash(40)),
+    ("$argon2", hash(40)),
+    ("$scrypt$", hash(40)),
+    ("$2a$", hash(40)),
+    ("$2b$", hash(40)),
+    ("$2y$", hash(40)),
+    ("$1$", hash(26)),
+    ("$5$", hash(40)),
+    ("$6$", hash(40)),
+    ("{sha}", hash(28)),
+    ("{ssha}", hash(28)),
+    ("{ssha256}", hash(40)),
+    ("{ssha512}", hash(40)),
+    ("scrypt:", hash_with_colons(40)),
+    ("pbkdf2:", hash_with_colons(40)),
+    ("scram-sha-256$", hash_with_colons(40)),
     ("-----begin ", SecretPrefix::PrivateKey),
     ("sk_live_", service(16)),
     ("sk_test_", service(16)),
@@ -161,6 +198,12 @@ const PREFIXES: [(&str, SecretPrefix); 55] = [
     ("xoxa-", service(16)),
     ("xoxr-", service(16)),
     ("eaa", random(b"EAA", 60)),
+    ("asia", random(b"ASIA", 16)),
+    ("key-", random(b"key-", 32)),
+    ("xkeysib-", service(30)),
+    ("xsmtpsib-", service(30)),
+    ("access_token$production$", service(20)),
+    ("access_token$sandbox$", service(20)),
 ];
 
 pub(super) struct Triggers {

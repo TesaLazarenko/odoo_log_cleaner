@@ -8,7 +8,7 @@ use jiff::tz::{TimeZone, TimeZoneDatabase};
 
 use crate::bytes::{Bytes, has_shape};
 use crate::error::{Error, Result};
-use crate::record::STAMP_SHAPE;
+use crate::log::record::STAMP_SHAPE;
 
 const DAY_START: &str = "0000-00-00 00:00:00,000";
 const DAY_END: &str = "0000-00-00 23:59:59,999";

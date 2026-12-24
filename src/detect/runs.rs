@@ -13,11 +13,12 @@ pub(super) enum Run {
     Jwt,
     ServiceKey,
     RandomKey,
-    Hash,
+    Hash { has_colons: bool },
     PrivateKey,
     PathTokens,
     SlackPath,
     Curl,
+    FailingRow,
 }
 
 #[derive(Default)]

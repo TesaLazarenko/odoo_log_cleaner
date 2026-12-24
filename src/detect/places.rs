@@ -1,17 +1,18 @@
 //! Places where Odoo writes a secret without a field name next to it.
 
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use memchr::{memchr, memchr_iter, memmem};
 
-use super::fields::{login, value};
+use super::fields::{self, login, value};
 use super::keys::{Field, classify};
+use super::links::Link;
 use super::runs::Run;
 use super::triggers::Place;
 use super::{Method, Page, Rule, Span, sql, values};
 use crate::bytes::{Bytes, is_base64, is_blank, is_quote, is_token};
-use crate::kind::Kind;
-use crate::mask::LOGGED_SESSION_LENGTH;
+use crate::masking::kind::Kind;
+use crate::masking::mask::LOGGED_SESSION_LENGTH;
 
 const ITEM_LIMIT: usize = 1024;
 
@@ -38,7 +39,17 @@ pub(super) fn run(page: &mut Page<'_>, place: Place, found: &Range<usize>) {
         Place::PathToken => path_tokens(page, end),
         Place::SlackHook => slack_hook(page, end),
         Place::TelegramBot => telegram_bot(page, end),
+        Place::TelegramToken => telegram_token(page, found),
+        Place::SignedLink => {
+            fields::read(page, Field::Token, found, Link::Assignment, end);
+        }
+        Place::IdentifiedBy => {
+            if let Some(quoted) = values::string(page.text, end) {
+                value(page, Field::Password, quoted.range());
+            }
+        }
         Place::UniqueKey => sql::unique_key(page, end),
+        Place::FailingRow => sql::failing_row(page, end),
         Place::SqlInsert => sql::insert(page, end),
         Place::SqlBatch => sql::batch(page, found),
         Place::Base64Body => base64_body(page, end),
@@ -230,6 +241,22 @@ fn telegram_bot(page: &mut Page<'_>, start: usize) {
     let end = page.text.skip(start, |byte| is_token(byte) || byte == b':');
     if page.text.cut(start, end).contains(&b':') {
         page.add(start..end, Kind::Token, rule("webhook"));
+    }
+}
+
+/// `4247486217:AAe2mTkz…`, which may stand alone.
+fn telegram_token(page: &mut Page<'_>, found: &Range<usize>) {
+    const NUMBER_LENGTHS: RangeInclusive<usize> = 8..=12;
+    const LEAST_SECRET: usize = 30;
+    let text = page.text;
+    let start = text.skip_back(found.start, |byte| byte.is_ascii_digit());
+    let secret = found.start + 1;
+    let end = text.skip(secret, is_token);
+    let is_token = NUMBER_LENGTHS.contains(&(found.start - start))
+        && text.tail(secret).starts_with(b"AA")
+        && end - secret >= LEAST_SECRET;
+    if is_token {
+        page.add(start..end, Kind::Token, rule("telegram-bot"));
     }
 }
 

@@ -20,9 +20,9 @@ pub(crate) use fields::{SHORTEST_PIN, login_kind};
 pub(crate) use keys::{Secrecy, classify};
 
 use crate::bytes::{Bytes, is_blank, is_quote, is_token, is_word, starts_word};
-use crate::kind::Kind;
-use crate::mask::mask_length;
-use crate::view::View;
+use crate::masking::kind::Kind;
+use crate::masking::mask::mask_length;
+use crate::masking::view::View;
 use keys::Field;
 use runs::{Run, Runs};
 use triggers::{Trigger, Triggers};

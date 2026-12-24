@@ -5,7 +5,9 @@ mod common;
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::{FileTypeExt, symlink};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::Duration;
 
 use common::{LOGS, TestFolder, read_sample, sample};
 use flate2::Compression;
@@ -680,4 +682,218 @@ fn two_results_do_not_go_to_one_file() {
     fs::remove_file(folder.path.join("out/a.log")).unwrap();
     symlink("b.log", folder.path.join("out/a.log")).unwrap();
     folder.expect(2, &["clean", &logs[1], &logs[0], "-o", "out", "--force"]);
+}
+
+#[test]
+fn a_filter_does_not_shorten_the_original_silently() {
+    let folder = TestFolder::new("in-place-filter");
+    let original = read_sample("odoo17.log");
+    let log = folder.write("odoo.log", &original);
+    let options = ["clean", &log, "--in-place", "--level", "error"];
+    let refused = folder.run(&options, "");
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("--force"));
+    assert_eq!(folder.read("odoo.log"), original);
+    folder.expect(0, &[&options[..], &["--force"]].concat());
+    assert!(folder.read("odoo.log").len() < original.len());
+}
+
+#[test]
+fn own_files_are_not_replaced_with_a_log() {
+    let folder = TestFolder::new("own-files");
+    let log = folder.write("a.log", "password=hunter2\n");
+    folder.write("names", "Falcon\n");
+    folder.write("olc.toml", "mode = \"redact\"\n");
+    folder.write("other.toml", "mode = \"redact\"\n");
+    folder.expect(0, &["clean", &log, "-o", "b.log", "--key-file", "key"]);
+    let key = folder.read("key");
+    for (output, options) in [
+        ("key", ["--key-file", "./key"]),
+        ("new", ["--key-file", "./new"]),
+        ("names", ["--known-values", "names"]),
+        ("other.toml", ["--config", "other.toml"]),
+        ("olc.toml", ["--mode", "label"]),
+    ] {
+        let arguments = [&["clean", &log, "-o", output, "--force"], &options[..]].concat();
+        folder.expect(2, &arguments);
+    }
+    assert_eq!(folder.read("key"), key);
+    assert_eq!(folder.read("names"), "Falcon\n");
+    assert_eq!(folder.read("olc.toml"), "mode = \"redact\"\n");
+    assert!(!folder.path.join("new").exists());
+}
+
+#[test]
+fn all_results_are_checked_before_the_first_one_is_written() {
+    let folder = TestFolder::new("checked-first");
+    let logs = [
+        folder.write("a.log", "one\n"),
+        folder.write("b.log", "two\n"),
+    ];
+    fs::create_dir(folder.path.join("out")).unwrap();
+    folder.write("out/b.log", "old\n");
+    folder.expect(2, &["clean", &logs[0], &logs[1], "-o", "out"]);
+    assert!(!folder.path.join("out/a.log").exists());
+    assert_eq!(folder.read("out/b.log"), "old\n");
+}
+
+#[test]
+fn a_lost_reader_is_not_an_answer() {
+    let folder = TestFolder::new("lost-reader");
+    let log = folder.write("a.log", &"password=hunter2\n".repeat(20_000));
+    let code = |command: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_olc"))
+            .args([command, &log])
+            .args((command != "stream").then_some("--list"))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        drop(child.stdout.take());
+        child.wait().unwrap().code()
+    };
+    assert_eq!(code("check"), Some(2));
+    assert_eq!(code("scan"), Some(2));
+    assert_eq!(code("stream"), Some(0));
+}
+
+#[test]
+fn settings_of_the_folder_are_never_used_or_lost_silently() {
+    let folder = TestFolder::new("visible-settings");
+    let log = folder.write("a.log", "password=hunter2\n");
+    folder.write("olc.toml", "disable = [\"password\"]\n");
+    let output = folder.run(&["stream", &log], "");
+    assert_eq!(output.stdout, b"password=hunter2\n");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("olc.toml"));
+    fs::remove_file(folder.path.join("olc.toml")).unwrap();
+    symlink("missing.toml", folder.path.join("olc.toml")).unwrap();
+    assert_eq!(folder.expect(2, &["stream", &log]), "");
+}
+
+#[test]
+fn values_from_windows_are_hidden() {
+    let folder = TestFolder::new("windows-values");
+    let log = folder.write("a.log", "sent to Zebra-Kiosk-77 and Falcon\n");
+    folder.write("names", "\u{feff}Zebra-Kiosk-77\r\nFalcon\r\n");
+    let options = [
+        "stream",
+        "--mode",
+        "redact",
+        &log,
+        "--known-values",
+        "names",
+    ];
+    assert_eq!(
+        folder.expect(0, &options),
+        "sent to [CUSTOM] and [CUSTOM]\n"
+    );
+    for mark in [&b"\xff\xfe"[..], b""] {
+        let text = "Falcon\r\n".encode_utf16().flat_map(u16::to_le_bytes);
+        let data: Vec<u8> = mark.iter().copied().chain(text).collect();
+        fs::write(folder.path.join("names"), data).unwrap();
+        assert_eq!(folder.expect(2, &options), "");
+    }
+}
+
+#[test]
+fn a_mark_of_utf8_does_not_hide_the_first_record() {
+    let folder = TestFolder::new("utf8-mark");
+    for (log, prefix) in [
+        ("odoo17.log", ""),
+        ("odoo20-json.log", ""),
+        ("odoo17.log", "odoo-1  | "),
+    ] {
+        let lines = read_sample(log).replace('\n', &format!("\n{prefix}"));
+        let plain = folder.write("plain.log", &format!("{prefix}{lines}"));
+        let marked = folder.write("marked.log", &format!("\u{feff}{prefix}{lines}"));
+        let command = ["stream", "--mode", "redact", "--since", "2000-01-01"];
+        let expected = folder.expect(0, &[&command[..], &[&plain]].concat());
+        let result = folder.expect(0, &[&command[..], &[&marked]].concat());
+        assert_eq!(result, format!("\u{feff}{expected}"));
+        let inspected = |log: &str| {
+            let json = folder.expect(0, &["inspect", "--json", log]);
+            serde_json::from_str::<serde_json::Value>(&json).unwrap()["records"].clone()
+        };
+        assert_eq!(inspected(&marked), inspected(&plain));
+    }
+}
+
+#[test]
+fn text_of_the_log_does_not_control_the_terminal() {
+    let folder = TestFolder::new("terminal");
+    let record = "2026-12-22 16:05:02,100 27 ERROR db odoo.x: bad \u{1b}]0;x\u{7} \u{9b}2J end\n";
+    let log = folder.write("a.log", record);
+    let text = folder.expect(0, &["inspect", &log]);
+    assert!(text.contains("end"), "{text}");
+    let is_code = |letter: char| letter.is_control() && letter != '\n';
+    assert!(!text.contains(is_code), "{text:?}");
+}
+
+#[test]
+fn simultaneous_runs_share_one_new_key() {
+    let folder = TestFolder::new("shared-key");
+    for _ in 0..10 {
+        let labels: Vec<String> = thread::scope(|scope| {
+            let run = || folder.run(&["label", "email", "--key-file", "key"], "a@acme.example");
+            let start = || folder.run(&["stream", "--key-file", "key"], "a@acme.example\n");
+            let threads: Vec<_> = (0..8).map(|_| scope.spawn(start)).collect();
+            let outputs = threads.into_iter().map(|thread| thread.join().unwrap());
+            let mut labels: Vec<String> = outputs
+                .map(|output| String::from_utf8(output.stdout).unwrap())
+                .collect();
+            labels.push(String::from_utf8(run().stdout).unwrap());
+            labels
+        });
+        assert!(labels[0].starts_with("[EMAIL:"), "{labels:?}");
+        assert!(labels.iter().all(|label| *label == labels[0]), "{labels:?}");
+        fs::remove_file(folder.path.join("key")).unwrap();
+        assert_eq!(fs::read_dir(&folder.path).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn an_interrupted_run_leaves_no_draft() {
+    let folder = TestFolder::new("interrupted");
+    let text = read_sample("odoo17.log");
+    let log = folder.write("a.log", &text.repeat((64 << 20) / text.len()));
+    let start = |program: &[&str]| {
+        let mut child = Command::new(program[0])
+            .args(&program[1..])
+            .args(["clean", &log, "-o", "b.log", "--one-pass", "--threads", "1"])
+            .current_dir(&folder.path)
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let has_draft = || {
+            let mut files = fs::read_dir(&folder.path).unwrap();
+            files.any(|file| {
+                file.unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .contains(".olc-")
+            })
+        };
+        while !has_draft() {
+            assert_eq!(child.try_wait().unwrap(), None, "the run is over too early");
+            thread::sleep(Duration::from_millis(5));
+        }
+        child
+    };
+    let program = env!("CARGO_BIN_EXE_olc");
+    let mut stopped = start(&[program]);
+    send("TERM", &stopped);
+    assert_eq!(stopped.wait().unwrap().code(), None);
+    assert_eq!(fs::read_dir(&folder.path).unwrap().count(), 1);
+    let mut ignoring = start(&["nohup", program]);
+    send("HUP", &ignoring);
+    assert_eq!(ignoring.wait().unwrap().code(), Some(0));
+    assert!(folder.path.join("b.log").exists());
+}
+
+fn send(signal: &str, child: &Child) {
+    let id = child.id().to_string();
+    let sent = Command::new("kill")
+        .args([&format!("-{signal}"), &id])
+        .status();
+    assert!(sent.unwrap().success());
 }

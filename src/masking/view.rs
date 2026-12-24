@@ -7,7 +7,7 @@ use std::ops::Range;
 use memchr::{memchr, memchr_iter, memmem};
 
 use crate::bytes::{Bytes, hex_pair, is_blank, is_quote};
-use crate::prefix::{Lines, Prefix, docker_json_end};
+use crate::log::prefix::{Lines, Prefix, docker_json_end};
 
 const PERCENT_DEPTH_LIMIT: u8 = 4;
 

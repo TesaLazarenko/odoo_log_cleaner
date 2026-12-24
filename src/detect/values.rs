@@ -6,8 +6,8 @@ use memchr::{memchr_iter, memchr2_iter, memmem};
 
 use super::links::Link;
 use crate::bytes::{Bytes, is_blank, is_quote, is_word};
-use crate::mask::mask_length;
-use crate::view::View;
+use crate::masking::mask::mask_length;
+use crate::masking::view::View;
 
 const MULTILINE_LIMIT: usize = 8192;
 const ITEM_LIMIT: usize = 1024;
@@ -233,6 +233,38 @@ pub(crate) fn items(text: &[u8], start: usize) -> (Vec<Item>, usize) {
     }
 }
 
+/// Reads `access: x, refresh: 'y'`, which has no brackets around it.
+pub(crate) fn pairs(text: &[u8], start: usize) -> Vec<Item> {
+    let mut pairs = Vec::new();
+    let mut next = start;
+    let content = |start: usize| {
+        let quoted = string(text, start);
+        let content = quoted.map_or_else(|| word(text, start), Quoted::range);
+        let after = quoted.map_or(content.end, |quoted| quoted.after);
+        (content, after, quoted.is_some())
+    };
+    loop {
+        let (name, sign, _) = content(next);
+        let value = text.skip(sign + 1, is_blank);
+        if name.is_empty() || text.at(sign) != b':' || value == sign + 1 {
+            return pairs;
+        }
+        let (content, after, is_quoted) = content(value);
+        if after == value {
+            return pairs;
+        }
+        pairs.push(Item {
+            name,
+            content,
+            is_quoted,
+        });
+        if text.at(after) != b',' {
+            return pairs;
+        }
+        next = text.skip(after + 1, is_blank);
+    }
+}
+
 /// Returns the place of a value without quotes: `4821`, `None` or `abc12`.
 pub(crate) fn word(text: &[u8], start: usize) -> Range<usize> {
     let near = text.cut(0, start + ITEM_LIMIT);
@@ -342,7 +374,7 @@ pub(crate) fn is_placeholder(value: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::prefix::Prefix;
+    use crate::log::prefix::Prefix;
 
     fn bare_end(view: &View<'_>, start: usize, link: Link, may_have_punctuation: bool) -> usize {
         Ending::new(view, start, link, may_have_punctuation).find(view, start)

@@ -7,11 +7,15 @@ use memchr::memmem;
 use super::fields::value;
 use super::keys::{Field, classify};
 use super::places::parameter_field;
+use super::runs::Run;
+use super::shapes::is_email;
 use super::values;
-use super::{Page, Span};
-use crate::bytes::{Bytes, is_blank, is_word};
+use super::{Method, Page, Rule, Span};
+use crate::bytes::{Bytes, has_shape, is_blank, is_quote, is_word};
+use crate::masking::kind::Kind;
 
 const UNIQUE_KEY_LIMIT: usize = 8192;
+const FAILING_ROW_LIMIT: usize = 65_536;
 const EXPRESSION_DEPTH_LIMIT: usize = 64;
 
 fn is_space(byte: u8) -> bool {
@@ -224,6 +228,73 @@ pub(super) fn unique_key(page: &mut Page<'_>, start: usize) {
             value(page, *field, item..item + length);
         }
         item += length + 2;
+    }
+}
+
+/// `Failing row contains (5, null, Olena, 2026-12-22 10:00:00).`: a row without column names.
+pub(super) fn failing_row(page: &mut Page<'_>, start: usize) {
+    let text = page.text;
+    if page.runs.covers(Run::FailingRow, start) {
+        return;
+    }
+    let end = failing_row_end(text, start);
+    page.runs.remember(Run::FailingRow, start..end);
+    let mut next = start;
+    while next < end {
+        let rest = text.cut(next, end);
+        let length = memmem::find(rest, b", ").unwrap_or(rest.len());
+        let found = rest.cut(0, length);
+        if !values::is_placeholder(found)
+            && let Some(kind) = kind_in_row(found)
+        {
+            page.push(Span {
+                range: next..next + length,
+                kind,
+                rule: Rule::new(Method::Place, "failing-row"),
+                is_unlabelled: kind != Kind::Email,
+            });
+        }
+        next += length + 2;
+    }
+}
+
+/// Returns the offset of the bracket that closes the row; its values may have brackets too.
+fn failing_row_end(text: &[u8], start: usize) -> usize {
+    let near = text.cut(0, start + FAILING_ROW_LIMIT);
+    let mut brackets = memmem::find_iter(near.tail(start), b").").map(|found| start + found);
+    let is_last = |bracket: &usize| {
+        let next = near.at(bracket + 2);
+        next <= b' ' || is_quote(next) || next == b'\\'
+    };
+    let is_line_end = |bracket: &usize| is_last(bracket) && near.at(bracket + 2) != b' ';
+    let end = brackets.find(is_line_end);
+    end.unwrap_or_else(|| near.line_end(start))
+}
+
+/// Tells what a value may be; the numbers of records, sums, moments and flags are not secrets.
+fn kind_in_row(value: &[u8]) -> Option<Kind> {
+    const LONGEST_RECORD_NUMBER: usize = 7;
+    let digits = value.iter().filter(|byte| byte.is_ascii_digit()).count();
+    let is_made_of = |signs: &[u8]| {
+        let mut bytes = value.iter();
+        bytes.all(|byte| byte.is_ascii_digit() || signs.contains(byte))
+    };
+    let is_moment = has_shape(value.cut(0, 19), b"0000-00-00 00:00:00") && is_made_of(b"-:. +");
+    if is_moment || value == b"t" || value == b"f" {
+        None
+    } else if has_shape(value, b"0000-00-00") {
+        Some(Kind::Identity)
+    } else if is_made_of(b"-.") {
+        let is_sum = value.contains(&b'.');
+        (digits > LONGEST_RECORD_NUMBER && !is_sum).then_some(Kind::Phone)
+    } else if is_made_of(b" +-()") {
+        Some(Kind::Phone)
+    } else if is_email(value) {
+        Some(Kind::Email)
+    } else if value.starts_with(b"$") {
+        Some(Kind::Password)
+    } else {
+        Some(Kind::Name)
     }
 }
 

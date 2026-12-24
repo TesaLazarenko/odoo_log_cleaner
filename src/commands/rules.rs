@@ -9,8 +9,8 @@ use crate::cli::{RuleOptions, choose_mode};
 use crate::config::Settings;
 use crate::detect::CustomRule;
 use crate::error::{Error, Result};
-use crate::kind::Kind;
-use crate::mask::Key;
+use crate::masking::kind::Kind;
+use crate::masking::mask::Key;
 
 #[derive(Debug, Args)]
 pub(crate) struct Options {

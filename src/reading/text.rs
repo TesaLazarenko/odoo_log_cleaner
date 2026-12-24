@@ -7,12 +7,12 @@ use std::path::Path;
 use memchr::{memchr, memrchr};
 
 use crate::bytes::Bytes;
-use crate::cutter::{MARGIN, RECORD_LIMIT};
-use crate::engine::Block;
 use crate::error::{Error, Result};
-use crate::record::{
+use crate::log::record::{
     Format, Layout, RECORD_START_LIMIT, is_json_continued, next_record, starts_record,
 };
+use crate::masking::engine::Block;
+use crate::reading::cutter::{MARGIN, RECORD_LIMIT};
 
 pub(crate) const BLOCK: usize = 2 << 20;
 const STEP: u64 = 64 << 10;
@@ -224,7 +224,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::prefix::Prefix;
+    use crate::log::prefix::Prefix;
 
     const HEADER: &[u8] = b"2026-12-22 16:26:04,108 34 INFO db a.b: one\n";
     const LAYOUT: Layout = Layout {

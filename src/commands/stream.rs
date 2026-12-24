@@ -9,15 +9,15 @@ use clap::Args;
 use super::{check_filter, clean_blocks, key, learn, warn_full};
 use crate::bytes::{Bytes, count_lines};
 use crate::cli::{ReadOptions, RuleOptions, choose_mode};
-use crate::cutter::Cutter;
-use crate::engine::{Block, Engine};
 use crate::error::{Error, Result};
-use crate::feed::{Event, Feed, Follower, Pipe, Reading};
-use crate::filter::{Filter, FilterOptions};
-use crate::mask::Mode;
-use crate::record::{Format, Layout, SAMPLE_LINES};
-use crate::source::{SAMPLE, Source};
-use crate::text::too_long;
+use crate::log::filter::{Filter, FilterOptions};
+use crate::log::record::{Format, Layout, SAMPLE_LINES};
+use crate::masking::engine::{Block, Engine};
+use crate::masking::mask::Mode;
+use crate::reading::cutter::Cutter;
+use crate::reading::feed::{Event, Feed, Follower, Pipe, Reading};
+use crate::reading::source::{SAMPLE, Source};
+use crate::reading::text::too_long;
 
 #[derive(Debug, Args)]
 pub(crate) struct Options {

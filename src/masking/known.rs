@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use crate::bytes::{Bytes, has_shape, is_word, starts_word};
 use crate::detect::{Method, Rule, Span, classify};
-use crate::kind::Kind;
+use crate::masking::kind::Kind;
 
 const SHORTEST: usize = 8;
 const LONGEST: usize = 4096;

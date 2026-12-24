@@ -6,8 +6,8 @@ use std::mem;
 use memchr::memrchr;
 
 use crate::bytes::Bytes;
-use crate::engine::Block;
-use crate::record::{Format, Layout, RECORD_START_LIMIT, is_json_continued, next_record};
+use crate::log::record::{Format, Layout, RECORD_START_LIMIT, is_json_continued, next_record};
+use crate::masking::engine::Block;
 
 pub(crate) const RECORD_LIMIT: usize = 64 << 20;
 pub(crate) const MARGIN: usize = 64 << 10;

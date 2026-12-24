@@ -9,12 +9,12 @@ use super::report::{BlockPlaces, Report, Style, places};
 use super::{Outcome, for_blocks, learn, open, open_log};
 use crate::bytes::Bytes;
 use crate::cli::{ReadOptions, RuleOptions};
-use crate::engine::{Block, Engine, Finding};
 use crate::error::{Error, Result};
-use crate::filter::Filter;
-use crate::known::Collector;
-use crate::mask::{Key, Mode};
-use crate::source::Source;
+use crate::log::filter::Filter;
+use crate::masking::engine::{Block, Engine, Finding};
+use crate::masking::known::Collector;
+use crate::masking::mask::{Key, Mode};
+use crate::reading::source::Source;
 
 const COMPARED_SIZE: u64 = 1 << 20;
 

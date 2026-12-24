@@ -5,12 +5,12 @@ use std::borrow::Cow;
 use memchr::memmem;
 use serde_json::Value;
 
-use crate::access::Request;
 use crate::bytes::Bytes;
-use crate::json;
-use crate::record::{Format, Header, Layout};
-use crate::time::stamp_of_seconds;
-use crate::view::{without_json_escapes, without_prefixes};
+use crate::log::access::Request;
+use crate::log::json;
+use crate::log::record::{Format, Header, Layout};
+use crate::log::time::stamp_of_seconds;
+use crate::masking::view::{without_json_escapes, without_prefixes};
 
 pub(crate) struct Entry<'a> {
     pub(crate) stamp: Cow<'a, str>,
@@ -201,7 +201,7 @@ mod tests {
     fn damaged_json_records_have_their_fields() {
         let layout = Layout {
             format: Format::Json,
-            prefix: crate::prefix::Prefix::None,
+            prefix: crate::log::prefix::Prefix::None,
         };
         for damage in [&b"NaN"[..], b"\"\xff\""] {
             let record = [

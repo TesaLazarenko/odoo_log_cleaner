@@ -8,7 +8,7 @@ use flate2::bufread::MultiGzDecoder;
 use flate2::write::GzEncoder;
 
 use crate::bytes::{Bytes, has_shape};
-use crate::record::{Format, Layout};
+use crate::log::record::{Format, Layout};
 
 const BUFFER: usize = 256 << 10;
 const GZIP_MAGIC: &[u8] = b"\x1f\x8b";

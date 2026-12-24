@@ -11,8 +11,8 @@ use super::triggers::SecretPrefix;
 use super::values::is_placeholder;
 use super::{Method, Page, Rule};
 use crate::bytes::{Bytes, is_base64, is_quote, is_token, is_word, skip_escape, starts_word};
-use crate::kind::Kind;
-use crate::mask::{is_fake_ip, mask_length};
+use crate::masking::kind::Kind;
+use crate::masking::mask::{is_fake_ip, mask_length};
 
 const LINK_LIMIT: usize = 4096;
 const EXAMINED_KEY: usize = 256;
@@ -491,8 +491,9 @@ pub(super) fn prefixed(page: &mut Page<'_>, prefix: SecretPrefix, found: &Range<
         }
         SecretPrefix::Service { least_rest } => {
             let end = page.end_of_run(Run::ServiceKey, start, || {
-                let end = text.skip(start, |byte| is_token(byte) || matches!(byte, b'.' | b'/'));
-                text.skip_back(end, |byte| matches!(byte, b'.' | b'/'))
+                let is_sign = |byte: u8| matches!(byte, b'.' | b'/' | b'$');
+                let end = text.skip(start, |byte| is_token(byte) || is_sign(byte));
+                text.skip_back(end, is_sign)
             });
             if end >= found.end + usize::from(least_rest) {
                 page.add(start..end, Kind::Token, rule("service-key"));
@@ -510,13 +511,18 @@ pub(super) fn prefixed(page: &mut Page<'_>, prefix: SecretPrefix, found: &Range<
                 page.add(start..end, Kind::Token, rule("service-key"));
             }
         }
-        SecretPrefix::Hash => {
-            let end = page.end_of_run(Run::Hash, start, || {
-                text.skip(start, |byte| {
-                    is_base64(byte) || matches!(byte, b'.' | b'$' | b',')
-                })
+        SecretPrefix::Hash {
+            least_length,
+            has_colons,
+        } => {
+            let end = page.end_of_run(Run::Hash { has_colons }, start, || {
+                let end = text.skip(found.end, |byte| {
+                    let is_sign = matches!(byte, b'.' | b'$' | b',');
+                    is_base64(byte) || is_sign || has_colons && byte == b':'
+                });
+                text.skip_back(end, |byte| matches!(byte, b',' | b':'))
             });
-            if end - start >= 40 {
+            if end >= start + usize::from(least_length) {
                 page.add(start..end, Kind::Password, rule("password-hash"));
             }
         }

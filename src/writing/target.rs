@@ -1,48 +1,34 @@
 //! Writing results safely.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process;
 
-use crate::archive::Packing;
 use crate::error::{Error, Result};
-use crate::source::{FileId, Source};
+use crate::reading::archive::Packing;
+use crate::reading::source::{FileId, Source};
+use crate::writing::draft::Draft;
 
 pub(crate) struct Target<'a> {
     path: PathBuf,
-    draft: PathBuf,
-    file: File,
+    draft: Draft,
     packing: Option<Packing>,
     replaced: Option<&'a Source>,
     is_empty: bool,
-    is_done: bool,
 }
 
 impl<'a> Target<'a> {
     pub(crate) fn create(path: &Path, force: bool) -> Result<Self> {
         let packing = Packing::of_name(path);
-        let path = &replaceable(path, force)?;
-        let name = path
-            .file_name()
-            .ok_or_else(|| Error::Invalid(format!("{} – не ім'я файлу", path.display())))?;
-        let draft = format!(".{}.olc-{}", name.to_string_lossy(), process::id());
-        let draft = path.with_file_name(draft);
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&draft)
-            .map_err(Error::file("створити", &draft))?;
+        let path = replaceable(path, force)?;
+        let draft = Draft::beside(&path).map_err(Error::file("створити", &path))?;
         Ok(Self {
-            path: path.to_owned(),
+            path,
             draft,
-            file,
             packing,
             replaced: None,
             is_empty: true,
-            is_done: false,
         })
     }
 
@@ -53,18 +39,14 @@ impl<'a> Target<'a> {
         target.replaced = Some(source);
         let original = source.metadata();
         let (uid, gid) = (original.uid(), original.gid());
-        let own = target
-            .file
-            .metadata()
-            .map_err(Error::file("перевірити", &target.draft))?;
+        let file = &target.draft.file;
+        let own = file.metadata().map_err(Error::file("перевірити", &path))?;
         if (own.uid(), own.gid()) != (uid, gid) {
-            std::os::unix::fs::fchown(&target.file, Some(uid), Some(gid))
+            std::os::unix::fs::fchown(file, Some(uid), Some(gid))
                 .map_err(Error::file("зберегти власника файлу", &path))?;
         }
         let mode = fs::Permissions::from_mode(original.mode() & 0o7777);
-        target
-            .file
-            .set_permissions(mode)
+        file.set_permissions(mode)
             .map_err(Error::file("зберегти права", &path))?;
         Ok(target)
     }
@@ -76,9 +58,9 @@ impl<'a> Target<'a> {
     /// Appends data that is already packed with [`Target::packing`].
     pub(crate) fn write(&mut self, data: &[u8]) -> Result<()> {
         self.is_empty &= data.is_empty();
-        self.file
-            .write_all(data)
-            .map_err(Error::file("записати", &self.draft))
+        let file = &mut self.draft.file;
+        file.write_all(data)
+            .map_err(Error::file("записати", &self.path))
     }
 
     pub(crate) fn finish(mut self) -> Result<()> {
@@ -88,20 +70,20 @@ impl<'a> Target<'a> {
             let nothing = packing.pack(&[]);
             self.write(&nothing.map_err(Error::file("стиснути", &self.path))?)?;
         }
-        self.file
-            .sync_all()
-            .map_err(Error::file("записати", &self.draft))?;
+        let file = &self.draft.file;
+        file.sync_all()
+            .map_err(Error::file("записати", &self.path))?;
         if let Some(source) = self.replaced {
             source.check_unchanged()?;
         }
-        fs::rename(&self.draft, &self.path).map_err(Error::file("створити", &self.path))?;
-        self.is_done = true;
-        Ok(())
+        self.draft
+            .replace(&self.path)
+            .map_err(Error::file("створити", &self.path))
     }
 }
 
 /// Returns the ordinary file that may be replaced: the path itself or the target of the link.
-fn replaceable(path: &Path, force: bool) -> Result<PathBuf> {
+pub(crate) fn replaceable(path: &Path, force: bool) -> Result<PathBuf> {
     if path.symlink_metadata().is_err() {
         return Ok(path.to_owned());
     }
@@ -121,23 +103,27 @@ fn replaceable(path: &Path, force: bool) -> Result<PathBuf> {
     Ok(file)
 }
 
-impl Drop for Target<'_> {
-    fn drop(&mut self) {
-        if !self.is_done {
-            let _ = fs::remove_file(&self.draft);
-        }
-    }
-}
-
+/// Tells whether both paths lead to one file, which may not exist yet.
 pub(crate) fn is_same_file(first: &Path, second: &Path) -> bool {
     match (fs::metadata(first), fs::metadata(second)) {
         (Ok(first), Ok(second)) => FileId::of(&first) == FileId::of(&second),
+        (Err(_), Err(_)) => new_file(first).is_some_and(|path| Some(path) == new_file(second)),
         _ => false,
     }
 }
 
+fn new_file(path: &Path) -> Option<PathBuf> {
+    let folder = path.parent()?;
+    let is_current = folder.as_os_str().is_empty();
+    let folder = if is_current { Path::new(".") } else { folder };
+    Some(fs::canonicalize(folder).ok()?.join(path.file_name()?))
+}
+
 #[cfg(test)]
 mod tests {
+    use std::fs::OpenOptions;
+    use std::process;
+
     use super::*;
 
     #[test]

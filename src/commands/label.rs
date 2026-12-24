@@ -8,8 +8,8 @@ use clap::Args;
 use crate::config::Settings;
 use crate::detect::login_kind;
 use crate::error::{Error, Result};
-use crate::kind::Kind;
-use crate::mask::{Key, Masker, Mode, Secret};
+use crate::masking::kind::Kind;
+use crate::masking::mask::{Key, Masker, Mode, Secret};
 
 #[derive(Debug, Args)]
 pub(crate) struct Options {

@@ -5,7 +5,7 @@ use std::ops::Range;
 use memchr::{memchr, memmem};
 
 use crate::bytes::{Bytes, has_shape, is_blank, number};
-use crate::prefix::{PREFIX_LIMIT, Prefix, skip_colours};
+use crate::log::prefix::{PREFIX_LIMIT, Prefix, skip_colours};
 
 pub(crate) const STAMP_SHAPE: &[u8; 23] = b"0000-00-00 00:00:00,000";
 pub(crate) const SAMPLE_LINES: usize = 1000;

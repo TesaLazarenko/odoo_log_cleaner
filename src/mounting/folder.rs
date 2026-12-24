@@ -15,12 +15,12 @@ use fuser::{
     ReplyEmpty, ReplyEntry, ReplyOpen, Request,
 };
 
-use crate::engine::Engine;
 use crate::error::{Error, Result};
-use crate::parallel::lock;
-use crate::record::{Format, Layout};
-use crate::source::{FileId, Source};
-use crate::window::Window;
+use crate::log::record::{Format, Layout};
+use crate::masking::engine::Engine;
+use crate::mounting::window::Window;
+use crate::reading::parallel::lock;
+use crate::reading::source::{FileId, Source};
 
 const NO_CACHING: Duration = Duration::ZERO;
 
@@ -341,12 +341,12 @@ mod tests {
     use fuser::{Config, Session, SessionACL};
 
     use super::*;
-    use crate::archive::Packing;
     use crate::bytes::Bytes;
     use crate::config::Settings;
-    use crate::feed::SILENCE;
-    use crate::mask::{Key, Mode};
-    use crate::prefix::Prefix;
+    use crate::log::prefix::Prefix;
+    use crate::masking::mask::{Key, Mode};
+    use crate::reading::archive::Packing;
+    use crate::reading::feed::SILENCE;
 
     const LOOKUP: u32 = 1;
     const GETATTR: u32 = 3;

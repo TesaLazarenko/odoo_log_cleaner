@@ -7,7 +7,7 @@ use memchr::memrchr;
 
 use crate::bytes::Bytes;
 use crate::engine::Block;
-use crate::record::{Format, Layout, RECORD_START_LIMIT, next_record};
+use crate::record::{Format, Layout, RECORD_START_LIMIT, is_json_continued, next_record};
 
 pub(crate) const RECORD_LIMIT: usize = 64 << 20;
 pub(crate) const MARGIN: usize = 64 << 10;
@@ -22,6 +22,7 @@ pub(crate) struct Cutter {
     pending_start: usize,
     searched: usize,
     border: Option<usize>,
+    beginning_of_cut_record: Option<Vec<u8>>,
 }
 
 impl Cutter {
@@ -33,6 +34,7 @@ impl Cutter {
             pending_start: 0,
             searched: 0,
             border: None,
+            beginning_of_cut_record: None,
         }
     }
 
@@ -77,7 +79,7 @@ impl Cutter {
         }
         let end = self.data.len() - MARGIN;
         match self.line_break(end) {
-            Some(line) => Ok(Some(self.split(line, line + MARGIN, MARGIN))),
+            Some(line) => Ok(Some(self.split(line, line + MARGIN, line.min(MARGIN)))),
             None if self.data.len() > self.pending_start + RECORD_LIMIT => Err(TooLong),
             None => Ok(None),
         }
@@ -88,11 +90,28 @@ impl Cutter {
         self.search();
         let end = self.line_break(self.data.len())?;
         let record = match self.layout.format {
-            Format::Json => end,
-            Format::Text => self.border.unwrap_or(0),
+            Format::Json | Format::Text => self.border.unwrap_or(0),
             Format::Plain => 0,
         };
         Some(self.split(end, end, (end - record.min(end)).min(MARGIN)))
+    }
+
+    /// Returns everything that is left of the file and gets ready for another one.
+    ///
+    /// A long line that Docker has written as several ones may go on there.
+    pub(crate) fn end_file(&mut self) -> Option<Block> {
+        let line_break = self.data.len().saturating_sub(1);
+        let last_line = self.data.cut(self.data.line_start(line_break), line_break);
+        let is_continued = self.layout.prefix.is_partial(last_line);
+        let rest = if is_continued && self.data.ends_with(b"\n") {
+            self.complete_lines()
+        } else {
+            self.rest()
+        };
+        if !is_continued {
+            *self = Self::new(self.layout);
+        }
+        rest
     }
 
     pub(crate) fn rest(&mut self) -> Option<Block> {
@@ -115,13 +134,34 @@ impl Cutter {
         }
         let certain_end = self.data.len().saturating_sub(RECORD_START_LIMIT);
         self.searched = self.searched.max(certain_end);
-        if self.layout.format == Format::Json && self.data.ends_with(b"\n") {
-            self.border = Some(self.data.len());
+        let end = self.data.len();
+        if self.layout.format == Format::Json
+            && self.data.ends_with(b"\n")
+            && !is_json_continued(&self.data, end, self.layout)
+        {
+            self.border = Some(end);
+        }
+    }
+
+    /// Returns the beginning of the record that is before `end` and loses it after a cut at `from`.
+    fn beginning_after_cut(&self, end: usize, from: usize) -> Option<Vec<u8>> {
+        let own_start = self.border.filter(|&border| border <= end);
+        if own_start == Some(end) || self.layout.format == Format::Plain {
+            return None;
+        }
+        match (own_start, &self.beginning_of_cut_record) {
+            (None, Some(beginning)) => Some(beginning.clone()),
+            (start, _) => {
+                let start = start.unwrap_or(0);
+                (start < from).then(|| self.data.cut(start, start + RECORD_START_LIMIT).to_vec())
+            }
         }
     }
 
     fn split(&mut self, core_end: usize, data_end: usize, context: usize) -> Block {
         let from = core_end - context;
+        let next_beginning = self.beginning_after_cut(core_end, from);
+        let beginning = mem::replace(&mut self.beginning_of_cut_record, next_beginning);
         let rest = self.data.tail(from).to_vec();
         let mut data = mem::replace(&mut self.data, rest);
         data.truncate(data_end);
@@ -129,6 +169,7 @@ impl Cutter {
             data,
             core: self.pending_start..core_end,
             offset: self.offset,
+            beginning_of_cut_record: beginning,
         };
         self.offset += from as u64;
         self.pending_start = context;
@@ -186,6 +227,48 @@ mod tests {
     }
 
     #[test]
+    fn the_beginning_of_a_long_record_is_remembered() {
+        let mut cutter = cutter(&(TWO.to_owned() + ONE + &"  line\n".repeat(MARGIN / 6)));
+        let mut beginnings = Vec::new();
+        for text in ["  late\n", "  later\n", TWO, "  end\n"] {
+            let block = cutter.complete_lines().unwrap();
+            let beginning = block.beginning_of_cut_record;
+            beginnings.push(beginning.map(|text| text[..ONE.len()].to_vec()));
+            cutter.push(text.as_bytes());
+        }
+        let one = Some(ONE.as_bytes().to_vec());
+        assert_eq!(beginnings, [None, one.clone(), one.clone(), one]);
+        assert_eq!(cutter.rest().unwrap().beginning_of_cut_record, None);
+    }
+
+    #[test]
+    fn a_new_file_does_not_continue_the_old_record() {
+        for old in [ONE, ONE.trim_end()] {
+            let mut cutter = cutter(old);
+            cutter.complete_lines();
+            cutter.end_file();
+            cutter.push(b"banner\n");
+            let block = cutter.complete_lines().unwrap();
+            assert_eq!(block.beginning_of_cut_record, None);
+            assert_eq!(block.data, b"banner\n");
+        }
+    }
+
+    #[test]
+    fn a_line_cut_by_docker_goes_on_in_the_next_file() {
+        let first = format!(
+            "2026-12-22T16:05:02Z stderr P {}\n",
+            ONE.lines().next().unwrap()
+        );
+        let mut cutter = cutter(&first);
+        assert_eq!(core(&cutter.end_file().unwrap()), first);
+        cutter.push(b"2026-12-22T16:05:02Z stderr F rest\n");
+        let block = cutter.complete_lines().unwrap();
+        assert!(block.data.starts_with(first.as_bytes()));
+        assert_eq!(core(&block), "2026-12-22T16:05:02Z stderr F rest\n");
+    }
+
+    #[test]
     fn json_lines_do_not_wait() {
         let line = "{\"levelname\": \"INFO\"}\n";
         let mut cutter = cutter(line);
@@ -193,6 +276,21 @@ mod tests {
         cutter.push(line.as_bytes());
         assert_eq!(core(&cutter.cut(1).unwrap().unwrap()), line);
         assert!(cutter.complete_lines().is_none());
+    }
+
+    #[test]
+    fn a_cut_json_line_waits_for_its_end() {
+        let stamp = "2026-12-22T16:05:02Z stdout";
+        let first = format!("{stamp} P {{\"levelname\": \n");
+        let last = format!("{stamp} F \"INFO\"}}\n");
+        let mut cutter = cutter(&first);
+        assert_eq!(cutter.layout.format, Format::Json);
+        assert!(cutter.cut(1).unwrap().is_none());
+        assert_eq!(core(&cutter.complete_lines().unwrap()), first);
+        cutter.push(last.as_bytes());
+        let block = cutter.cut(1).unwrap().unwrap();
+        assert_eq!(core(&block), last);
+        assert_eq!(block.data, format!("{first}{last}").as_bytes());
     }
 
     #[test]
@@ -234,6 +332,36 @@ mod tests {
         cutter.push(&text.as_bytes()[least + MARGIN - 1..least + MARGIN]);
         let block = cutter.cut(least).unwrap().unwrap();
         assert_eq!(block.core, 0..least / 100 * 100);
+    }
+
+    fn joined_cores(cutter: &mut Cutter) -> String {
+        let mut joined = String::new();
+        while let Some(block) = cutter.cut(1).unwrap() {
+            joined.push_str(core(&block));
+        }
+        joined
+    }
+
+    #[test]
+    fn plain_text_cut_near_its_beginning_is_whole() {
+        let text = ("x".repeat(59) + "\n").repeat(2 * MARGIN / 60 + 1);
+        let mut cutter = Cutter::new(Layout::PLAIN);
+        let mut joined = String::new();
+        for _ in 0..3 {
+            cutter.push(text.as_bytes());
+            joined.push_str(&joined_cores(&mut cutter));
+        }
+        joined.push_str(core(&cutter.rest().unwrap()));
+        assert_eq!(joined, text.repeat(3));
+    }
+
+    #[test]
+    fn a_short_line_before_a_long_one_is_cut_without_loss() {
+        let text = format!("{ONE}{}\n", "x".repeat(RECORD_LIMIT + MARGIN));
+        let mut cutter = cutter(&text);
+        let first = cutter.cut(1).unwrap().unwrap();
+        assert_eq!(core(&first), ONE);
+        assert_eq!(core(&cutter.rest().unwrap()), &text[ONE.len()..]);
     }
 
     #[test]

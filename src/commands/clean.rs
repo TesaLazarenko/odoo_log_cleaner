@@ -1,5 +1,6 @@
 //! `olc clean`: writes a copy of the log with masks in place of secrets.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -73,6 +74,11 @@ pub(crate) fn run(options: &Options) -> Result<()> {
     Ok(())
 }
 
+fn leads_to(path: &Path, other: &Path) -> bool {
+    let (path, other) = (fs::canonicalize(path), fs::canonicalize(other));
+    path.is_ok_and(|path| other.is_ok_and(|other| path == other))
+}
+
 enum Output {
     File(PathBuf),
     InPlace,
@@ -102,10 +108,19 @@ fn outputs(options: &Options) -> Result<Vec<Output>> {
                 "{path} – оригінал; щоб замінити його, є --in-place"
             )));
         }
+        if path.is_symlink() {
+            fs::canonicalize(&path).map_err(Error::file("знайти", &path))?;
+        }
         if paths.contains(&path) {
             let path = path.display();
             return Err(Error::Invalid(format!(
                 "кілька логів мають однакову назву: {path}"
+            )));
+        }
+        if let Some(other) = paths.iter().find(|other| leads_to(&path, other)) {
+            let (path, other) = (path.display(), other.display());
+            return Err(Error::Invalid(format!(
+                "{path} і {other} ведуть до одного файлу"
             )));
         }
         paths.push(path);

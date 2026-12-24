@@ -22,12 +22,8 @@ pub(crate) struct Target<'a> {
 
 impl<'a> Target<'a> {
     pub(crate) fn create(path: &Path, force: bool) -> Result<Self> {
-        if !force && path.symlink_metadata().is_ok() {
-            let path = path.display();
-            return Err(Error::Invalid(format!(
-                "{path} уже існує; щоб перезаписати, додайте --force"
-            )));
-        }
+        let packing = Packing::of_name(path);
+        let path = &replaceable(path, force)?;
         let name = path
             .file_name()
             .ok_or_else(|| Error::Invalid(format!("{} – не ім'я файлу", path.display())))?;
@@ -43,7 +39,7 @@ impl<'a> Target<'a> {
             path: path.to_owned(),
             draft,
             file,
-            packing: Packing::of_name(path),
+            packing,
             replaced: None,
             is_empty: true,
             is_done: false,
@@ -102,6 +98,27 @@ impl<'a> Target<'a> {
         self.is_done = true;
         Ok(())
     }
+}
+
+/// Returns the ordinary file that may be replaced: the path itself or the target of the link.
+fn replaceable(path: &Path, force: bool) -> Result<PathBuf> {
+    if path.symlink_metadata().is_err() {
+        return Ok(path.to_owned());
+    }
+    let shown = path.display();
+    let file = fs::canonicalize(path).map_err(Error::file("знайти", path))?;
+    let is_ordinary = file.metadata().is_ok_and(|data| data.is_file());
+    if !is_ordinary {
+        return Err(Error::Invalid(format!(
+            "{shown} – не звичайний файл; для каналу чи пристрою є stream"
+        )));
+    }
+    if !force {
+        return Err(Error::Invalid(format!(
+            "{shown} уже існує; щоб перезаписати, додайте --force"
+        )));
+    }
+    Ok(file)
 }
 
 impl Drop for Target<'_> {

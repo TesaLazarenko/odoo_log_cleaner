@@ -46,7 +46,7 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
     let threads = options.read.threads();
     learn(&mut engine, &sources, threads)?;
     for (index, source) in sources.iter().enumerate() {
-        let stats = gather(&engine, source, threads)?;
+        let stats = gather(&engine, source, options.top, threads)?;
         if options.json {
             writeln!(output, "{}", stats.to_json(source, options.top))?;
         } else {
@@ -59,14 +59,14 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
     Ok(())
 }
 
-fn gather(engine: &Engine, source: &Source, threads: usize) -> Result<Stats> {
+fn gather(engine: &Engine, source: &Source, top: usize, threads: usize) -> Result<Stats> {
     let work = |block: &Block| {
         let text = engine.clean(block, source.layout, |_, _| {});
-        let mut stats = Stats::default();
+        let mut stats = Stats::new(top);
         stats.read(&text, source.layout);
         Ok(stats)
     };
-    let mut total = Stats::default();
+    let mut total = Stats::new(top);
     for_blocks(source, threads, work, |stats| {
         total.merge(stats);
         Ok(())

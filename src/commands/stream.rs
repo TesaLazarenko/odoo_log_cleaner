@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 
 use super::{check_filter, clean_blocks, key, learn, warn_full};
-use crate::bytes::count_lines;
+use crate::bytes::{Bytes, count_lines};
 use crate::cli::{ReadOptions, RuleOptions, choose_mode};
 use crate::cutter::Cutter;
 use crate::engine::{Block, Engine};
@@ -73,6 +73,7 @@ fn stream_file(
     output: &mut dyn Write,
 ) -> Result<()> {
     let mut source = Source::open(path)?;
+    let is_recognised = source.layout.format != Format::Plain;
     source.layout = options.read.layout(source.layout);
     if options.follow && source.packing.is_some() {
         let path = source.path.display();
@@ -96,13 +97,13 @@ fn stream_file(
         }
     }
     if options.follow {
-        let is_certain = options.read.format.is_some() || source.layout.format != Format::Plain;
-        let undecided = (!is_certain).then(Undecided::default);
-        let mut stream = Stream::new(engine, source.layout, undecided, path, output);
+        let mut stream = Stream::new(engine, source.layout, path, output);
+        stream.chosen_format = options.read.format.map(Format::from);
+        stream.undecided = (!is_recognised).then(Undecided::default);
         let start = source.chosen_bytes()?.start;
         return stream.run(&mut Follower::new(path, source.into_file(), start)?);
     }
-    let mut stream = Stream::new(engine, source.layout, None, path, output);
+    let mut stream = Stream::new(engine, source.layout, path, output);
     stream.run(&mut Reading {
         path,
         input: source.reader()?,
@@ -132,17 +133,15 @@ fn stream_pipe(
         None => Pipe::new(io::stdin(), stdin),
     };
     let layout = options.read.layout(Layout::PLAIN);
-    let undecided = Undecided {
-        chosen_format: options.read.format.map(Format::from),
-        lines_written: 0,
-    };
-    let path = path.unwrap_or(stdin);
-    Stream::new(engine, layout, Some(undecided), path, output).run(&mut feed)
+    let mut stream = Stream::new(engine, layout, path.unwrap_or(stdin), output);
+    stream.chosen_format = options.read.format.map(Format::from);
+    stream.undecided = Some(Undecided::default());
+    stream.run(&mut feed)
 }
 
 #[derive(Default)]
 struct Undecided {
-    chosen_format: Option<Format>,
+    is_after_rotation: bool,
     lines_written: usize,
 }
 
@@ -151,25 +150,21 @@ struct Stream<'a> {
     cutter: Cutter,
     path: PathBuf,
     output: &'a mut dyn Write,
+    chosen_format: Option<Format>,
     undecided: Option<Undecided>,
     is_line_open: bool,
     is_warned: bool,
 }
 
 impl<'a> Stream<'a> {
-    fn new(
-        engine: Engine,
-        layout: Layout,
-        undecided: Option<Undecided>,
-        path: &Path,
-        output: &'a mut dyn Write,
-    ) -> Self {
+    fn new(engine: Engine, layout: Layout, path: &Path, output: &'a mut dyn Write) -> Self {
         Self {
             engine,
             cutter: Cutter::new(layout),
             path: path.to_owned(),
             output,
-            undecided,
+            chosen_format: None,
+            undecided: None,
             is_line_open: false,
             is_warned: false,
         }
@@ -187,12 +182,16 @@ impl<'a> Stream<'a> {
                     self.write(block)?;
                 }
                 Event::Rotation => {
-                    let block = self.cutter.rest();
+                    let block = self.cutter.end_file();
                     self.write(block)?;
                     if self.is_line_open {
                         self.output.write_all(b"\n")?;
                         self.is_line_open = false;
                     }
+                    self.undecided = Some(Undecided {
+                        is_after_rotation: true,
+                        lines_written: 0,
+                    });
                 }
                 Event::End => {
                     self.decide(true)?;
@@ -227,11 +226,15 @@ impl<'a> Stream<'a> {
         if found.format == Format::Plain && !is_enough && !is_over {
             return Ok(());
         }
+        let keeps_layout = undecided.is_after_rotation && found.format == Format::Plain;
+        self.undecided = None;
+        if keeps_layout {
+            return Ok(());
+        }
         self.cutter.layout = Layout {
-            format: undecided.chosen_format.unwrap_or(found.format),
+            format: self.chosen_format.unwrap_or(found.format),
             prefix: found.prefix,
         };
-        self.undecided = None;
         if self.cutter.layout.format == Format::Plain && !self.engine.filter().is_empty() {
             return Err(super::no_records(&self.path));
         }
@@ -243,7 +246,8 @@ impl<'a> Stream<'a> {
             return Ok(());
         };
         if let Some(undecided) = &mut self.undecided {
-            undecided.lines_written += count_lines(&block.data);
+            let new = block.data.cut(block.core.start, block.core.end);
+            undecided.lines_written += count_lines(new);
         }
         let text = self.engine.clean_and_learn(&block, self.cutter.layout);
         self.output.write_all(&text)?;

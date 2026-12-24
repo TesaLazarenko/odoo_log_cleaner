@@ -6,13 +6,17 @@ use std::path::Path;
 
 use memchr::{memchr, memrchr};
 
+use crate::bytes::Bytes;
 use crate::cutter::{MARGIN, RECORD_LIMIT};
 use crate::engine::Block;
 use crate::error::{Error, Result};
-use crate::record::{Format, Layout, RECORD_START_LIMIT, next_record};
+use crate::record::{
+    Format, Layout, RECORD_START_LIMIT, is_json_continued, next_record, starts_record,
+};
 
 pub(crate) const BLOCK: usize = 2 << 20;
 const STEP: u64 = 64 << 10;
+const BACK_STEP: u64 = 1 << 20;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Text<'a> {
@@ -20,6 +24,13 @@ pub(crate) struct Text<'a> {
     pub(crate) file: &'a File,
     pub(crate) layout: Layout,
     pub(crate) size: u64,
+}
+
+/// The beginning of the last record that starts before the offset.
+#[derive(Clone)]
+pub(crate) struct Beginning {
+    pub(crate) offset: u64,
+    pub(crate) text: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Copy)]
@@ -39,6 +50,7 @@ impl Text<'_> {
                 data: Vec::new(),
                 core: 0..0,
                 offset: end.offset,
+                beginning_of_cut_record: None,
             });
         }
         let context = |border: Border| {
@@ -56,7 +68,44 @@ impl Text<'_> {
             core: offset(start.offset)..offset(end.offset),
             data,
             offset: from,
+            beginning_of_cut_record: None,
         })
+    }
+
+    /// Finds the record that starts before the offset and goes on after it.
+    ///
+    /// The search stops where `known` was found.
+    pub(crate) fn beginning_of_record_before(
+        &self,
+        offset: u64,
+        known: Option<Beginning>,
+    ) -> Result<Beginning> {
+        let known = known.filter(|known| known.offset <= offset);
+        let mut end = offset;
+        while end > 0 {
+            if let Some(known) = known.as_ref().filter(|known| end <= known.offset) {
+                let text = known.text.clone();
+                return Ok(Beginning { offset, text });
+            }
+            let start = end.saturating_sub(BACK_STEP);
+            let line_break = start.saturating_sub(1);
+            let to = (end + RECORD_START_LIMIT as u64).min(self.size);
+            let data = self.read(line_break, to)?;
+            let mut last = (start == 0 && starts_record(&data, self.layout)).then_some(0);
+            let limit = usize::try_from(end - line_break).unwrap_or(usize::MAX);
+            while let Some(found) = next_record(&data, last.unwrap_or(0), self.layout) {
+                if found >= limit {
+                    break;
+                }
+                last = Some(found);
+            }
+            if let Some(last) = last {
+                let text = Some(data.cut(last, last + RECORD_START_LIMIT).to_vec());
+                return Ok(Beginning { offset, text });
+            }
+            end = start;
+        }
+        Ok(Beginning { offset, text: None })
     }
 
     pub(crate) fn border(&self, from: u64) -> Result<Border> {
@@ -70,14 +119,21 @@ impl Text<'_> {
         let mut position = from - 1;
         while position < self.size && position < from + RECORD_LIMIT as u64 {
             let overlap = RECORD_START_LIMIT as u64;
-            let data = self.read(position, (position + STEP + overlap).min(self.size))?;
-            if let Some(found) = next_record(&data, 0, self.layout) {
+            let previous_line = if self.layout.has_split_json() {
+                position.min(MARGIN as u64)
+            } else {
+                0
+            };
+            let data_start = position - previous_line;
+            let data = self.read(data_start, (position + STEP + overlap).min(self.size))?;
+            let start = usize::try_from(previous_line).unwrap_or_default();
+            if let Some(found) = next_record(&data, start, self.layout) {
                 return Ok(Border {
-                    offset: position + found as u64,
+                    offset: data_start + found as u64,
                     is_inside_record: false,
                 });
             }
-            let found = memchr(b'\n', &data).map(|found| position + found as u64 + 1);
+            let found = memchr(b'\n', data.tail(start)).map(|found| position + found as u64 + 1);
             line_break = line_break.or(found);
             if self.layout.format == Format::Plain && line_break.is_some() {
                 break;
@@ -100,6 +156,9 @@ impl Text<'_> {
 
     /// Finds where the complete records end; the last text record may still be incomplete.
     pub(crate) fn complete_records_end(&self) -> Result<u64> {
+        if self.layout.has_split_json() {
+            return self.complete_json_end();
+        }
         if self.layout.format != Format::Text {
             return self.complete_lines_end();
         }
@@ -109,6 +168,17 @@ impl Text<'_> {
                 last = Some(found);
             }
             last
+        })
+    }
+
+    fn complete_json_end(&self) -> Result<u64> {
+        self.find_last(|data| {
+            let is_beginning = data.len() as u64 == self.size;
+            let mut end = memrchr(b'\n', data)? + 1;
+            while is_json_continued(data, end, self.layout) {
+                end = data.line_start(end - 1);
+            }
+            (end > 0 || is_beginning).then_some(end)
         })
     }
 
@@ -199,6 +269,61 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_file(&self.path).unwrap();
         }
+    }
+
+    #[test]
+    fn the_beginning_of_a_long_record_is_found_from_its_middle() {
+        let offset = 3 * BACK_STEP + 100;
+        for place in [
+            0,
+            1,
+            BACK_STEP,
+            100 + BACK_STEP,
+            101 + BACK_STEP,
+            offset - 1,
+        ] {
+            let record = [b"\n", HEADER].concat();
+            let parts: &[(u64, &[u8])] = match place {
+                0 => &[(0, HEADER)],
+                _ => &[(place - 1, &record)],
+            };
+            let sample = Sample::new("beginning", parts, offset + 2 * BACK_STEP);
+            let beginning = sample
+                .text()
+                .beginning_of_record_before(offset, None)
+                .unwrap()
+                .text;
+            assert!(beginning.unwrap().starts_with(HEADER), "{place}");
+        }
+        let after = [b"\n", HEADER].concat();
+        let sample = Sample::new("no-beginning", &[(offset - 1, &after)], 2 * offset);
+        let beginning = sample
+            .text()
+            .beginning_of_record_before(offset, None)
+            .unwrap()
+            .text;
+        assert_eq!(beginning, None);
+    }
+
+    #[test]
+    fn the_search_for_a_beginning_stops_at_the_known_one() {
+        let record = [b"\n", HEADER].concat();
+        let place = 2 * BACK_STEP;
+        let sample = Sample::new("known", &[(0, HEADER), (place - 1, &record)], 6 * BACK_STEP);
+        let known = |offset: u64| {
+            Some(Beginning {
+                offset,
+                text: Some(b"known".to_vec()),
+            })
+        };
+        let find = |offset: u64, known: Option<Beginning>| {
+            let found = sample.text().beginning_of_record_before(offset, known);
+            found.unwrap().text.unwrap()
+        };
+        assert_eq!(find(5 * BACK_STEP, known(4 * BACK_STEP)), b"known");
+        assert_eq!(find(3 * BACK_STEP, known(3 * BACK_STEP)), b"known");
+        assert!(find(3 * BACK_STEP, known(4 * BACK_STEP)).starts_with(HEADER));
+        assert!(find(3 * BACK_STEP, known(BACK_STEP)).starts_with(HEADER));
     }
 
     #[test]

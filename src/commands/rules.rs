@@ -26,7 +26,7 @@ enum Action {
     Test,
 }
 
-const DESCRIPTIONS: [(Kind, &str); 11] = [
+const DESCRIPTIONS: [(Kind, &str); 12] = [
     (
         Kind::Password,
         "паролі, хеші паролів, SMTP-авторизація, приватні ключі",
@@ -38,6 +38,10 @@ const DESCRIPTIONS: [(Kind, &str); 11] = [
     ),
     (Kind::Session, "ідентифікатори сесій"),
     (Kind::Iban, "банківські рахунки"),
+    (
+        Kind::Identity,
+        "документи, податкові номери й дати народження в полях із відомою назвою",
+    ),
     (Kind::Email, "адреси email"),
     (Kind::Phone, "телефони"),
     (Kind::Login, "логіни, не схожі на email"),

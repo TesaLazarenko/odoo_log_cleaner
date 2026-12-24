@@ -82,9 +82,8 @@ fn skip_item(text: &[u8], start: usize) -> usize {
 /// `INSERT INTO table (columns) VALUES (values), ...`.
 pub(super) fn insert(page: &mut Page<'_>, start: usize) {
     let text = page.text;
-    let table = text.skip(start, |byte| byte == b'"');
-    let table_end = text.skip(table, |byte| is_word(byte) || byte == b'.');
-    let open = text.skip(table_end, |byte| is_space(byte) || byte == b'"');
+    let table = table_name(text, start);
+    let open = text.skip(table.end, |byte| is_space(byte) || byte == b'"');
     let Some((names, next)) = columns(text, open) else {
         return;
     };
@@ -92,7 +91,7 @@ pub(super) fn insert(page: &mut Page<'_>, start: usize) {
     if !text.cut(next, next + 6).eq_ignore_ascii_case(b"values") {
         return;
     }
-    let is_person = is_person_table(text.cut(table, table_end));
+    let is_person = is_person_table(page.slice(&table));
     rows(page, &names, text.skip(next + 6, is_space), is_person);
 }
 
@@ -114,8 +113,8 @@ pub(super) fn batch(page: &mut Page<'_>, found: &Range<usize>) {
     let head = text.cut(found.start.saturating_sub(4096), found.start);
     let update = memmem::rfind(head, b"UPDATE ").map(|at| head.tail(at + 7));
     let is_person = update.is_some_and(|rest| {
-        let start = rest.skip(0, |byte| byte == b'"');
-        is_person_table(rest.cut(start, rest.skip(start, is_word)))
+        let table = table_name(rest, 0);
+        is_person_table(rest.cut(table.start, table.end))
     });
     rows(page, &names, first, is_person);
 }
@@ -167,6 +166,13 @@ fn system_parameter(page: &mut Page<'_>, key: &Range<usize>, secret: Range<usize
     }
 }
 
+/// Returns the last name of `"public"."res_users"`.
+fn table_name(text: &[u8], start: usize) -> Range<usize> {
+    let end = text.skip(start, |byte| is_word(byte) || matches!(byte, b'"' | b'.'));
+    let end = text.skip_back(end, |byte| byte == b'"').max(start);
+    text.skip_back(end, is_word).max(start)..end
+}
+
 fn is_person_table(name: &[u8]) -> bool {
     matches!(
         name,
@@ -174,29 +180,48 @@ fn is_person_table(name: &[u8]) -> bool {
     )
 }
 
+/// Reads `login, lower(email::text))`; returns the fields and the offset after the bracket.
+fn key_fields(text: &[u8], start: usize) -> Option<(Vec<Option<Field>>, usize)> {
+    let mut fields = Vec::new();
+    let mut next = start;
+    loop {
+        let end = skip_item(text, next);
+        let mark = text.at(end);
+        if !matches!(mark, b',' | b')') {
+            return None;
+        }
+        let mut words = text.cut(next, end).split(|&byte| !is_word(byte));
+        fields.push(words.find_map(classify));
+        next = end + 1;
+        if mark == b')' {
+            return Some((fields, next));
+        }
+    }
+}
+
 /// `Key (login, company_id)=(olena, 1) already exists.`
 pub(super) fn unique_key(page: &mut Page<'_>, start: usize) {
     let text = page.text;
-    let Some((names, next)) = columns(text, start - 1) else {
+    let line = start + text.cut(start, start + UNIQUE_KEY_LIMIT).line_end(0);
+    let Some((fields, next)) = key_fields(text.cut(0, line), start) else {
         return;
     };
     if !text.tail(next).starts_with(b"=(") {
         return;
     }
-    let line = next + text.cut(next, next + UNIQUE_KEY_LIMIT).line_end(0);
     let end = memmem::rfind(text.cut(next, line), b") ").map_or(line, |found| next + found);
     let mut item = next + 2;
-    for (index, name) in names.iter().enumerate() {
+    for (index, field) in fields.iter().enumerate() {
         let rest = text.cut(item, end);
-        let is_last = index + 1 == names.len();
+        let is_last = index + 1 == fields.len();
         let length = if is_last {
             None
         } else {
             memmem::find(rest, b", ")
         }
         .unwrap_or(rest.len());
-        if let Some(field) = classify(page.slice(name)) {
-            value(page, field, item..item + length);
+        if let Some(field) = field {
+            value(page, *field, item..item + length);
         }
         item += length + 2;
     }

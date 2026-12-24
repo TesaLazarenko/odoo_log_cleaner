@@ -1,25 +1,27 @@
 //! Reading logs in blocks.
 
-use std::collections::BTreeMap;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read};
 use std::iter;
 use std::ops::Range;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-use crate::archive::{Packing, unpack};
+use crate::archive::{Packing, ZSTD_MAGIC, check_is_text, unpack};
+use crate::bytes::Bytes;
 use crate::cutter::Cutter;
 use crate::engine::Block;
 use crate::entry::Entry;
 use crate::error::{Error, Result};
 use crate::filter::{Filter, is_after, is_before};
-use crate::record::{Layout, Records};
-use crate::text::{BLOCK, Text, too_long};
+use crate::record::{Layout, Records, next_record};
+use crate::text::{BLOCK, Beginning, Text, too_long};
 
 pub(crate) const CHUNK: usize = 1 << 20;
 pub(crate) const SAMPLE: usize = 1 << 20;
 const OUT_OF_ORDER_BLOCKS: usize = 1;
+const PROBE: usize = 16 << 10;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FileId {
@@ -41,6 +43,8 @@ pub(crate) struct Source {
     pub(crate) layout: Layout,
     pub(crate) packing: Option<Packing>,
     chosen_blocks: Range<usize>,
+    needs_beginnings: bool,
+    last_beginning: Mutex<Option<Beginning>>,
     file: File,
     metadata: Metadata,
 }
@@ -83,17 +87,21 @@ impl Source {
             layout: Layout::PLAIN,
             packing: None,
             chosen_blocks: 0..0,
+            needs_beginnings: false,
+            last_beginning: Mutex::new(None),
             file,
             metadata,
         };
         source.chosen_blocks = 0..source.blocks();
-        source.packing = Packing::detect(&source.read(0, source.size_at_opening().min(4))?);
+        let beginning = source.size_at_opening().min(ZSTD_MAGIC.len() as u64);
+        source.packing = Packing::detect(&source.read(0, beginning)?);
         let mut sample = Vec::new();
         let mut beginning = source.reader()?.take(SAMPLE as u64);
         beginning
             .read_to_end(&mut sample)
             .map_err(Error::file("прочитати", path))?;
         drop(beginning);
+        check_is_text(&sample).map_err(Error::file("прочитати", path))?;
         source.layout = Layout::detect(&sample);
         Ok(source)
     }
@@ -114,64 +122,61 @@ impl Source {
         usize::try_from(self.size_at_opening().div_ceil(BLOCK as u64)).unwrap_or(usize::MAX)
     }
 
-    /// Skips the blocks without records of the chosen time; reads everything if it notices that
-    /// the time goes back between blocks.
+    /// Skips the blocks without records of the chosen time; reads everything if some block begins
+    /// earlier than the one before it.
     pub(crate) fn select(&mut self, filter: &Filter) -> Result<()> {
+        self.needs_beginnings = filter.needs_fields();
         let (since, until) = (filter.since.as_deref(), filter.until.as_deref());
         let has_time = since.is_some() || until.is_some();
+        if !has_time || self.packing.is_some() {
+            return Ok(());
+        }
+        let mut stamps = Vec::new();
+        for index in 0..self.blocks() {
+            if let Some(stamp) = self.first_stamp(index)? {
+                stamps.push((index, stamp));
+            }
+        }
+        if !stamps.iter().map(|(_, stamp)| stamp).is_sorted() {
+            return Ok(());
+        }
         let total = self.blocks();
-        if !has_time || self.packing.is_some() || total == 0 {
-            return Ok(());
-        }
-        let mut stamps = BTreeMap::new();
-        for index in [0, total - 1] {
-            stamps.extend(self.first_stamp(index..total)?);
-        }
-        let first = self.search(&mut stamps, |stamp| is_after(stamp, since))?;
-        let last = self.search(&mut stamps, |stamp| !is_before(stamp, until))?;
-        if !stamps.values().is_sorted() {
-            return Ok(());
-        }
-        let last = (last + OUT_OF_ORDER_BLOCKS).min(total);
-        let next_with_record = self.first_stamp(last..total)?;
-        let last = next_with_record.map_or(total, |(index, _)| index);
-        self.chosen_blocks = first.saturating_sub(1 + OUT_OF_ORDER_BLOCKS)..last;
+        let block = |place: usize| stamps.get(place).map_or(total, |(index, _)| *index);
+        let first = stamps.partition_point(|(_, stamp)| !is_after(stamp, since));
+        let last = stamps.partition_point(|(_, stamp)| is_before(stamp, until));
+        let first = first.saturating_sub(1 + OUT_OF_ORDER_BLOCKS);
+        let first = if first == 0 { 0 } else { block(first) };
+        self.chosen_blocks = first..block(last + OUT_OF_ORDER_BLOCKS);
         Ok(())
     }
 
-    fn search(
-        &self,
-        stamps: &mut BTreeMap<usize, String>,
-        is_suitable: impl Fn(&str) -> bool,
-    ) -> Result<usize> {
-        let (mut low, mut high) = (0, self.blocks());
-        while low < high {
-            let middle = low + (high - low) / 2;
-            let Some((index, stamp)) = self.first_stamp(middle..high)? else {
-                high = middle;
-                continue;
-            };
-            if is_suitable(&stamp) {
-                high = middle;
+    /// Returns the time of the first record that starts in the block.
+    fn first_stamp(&self, index: usize) -> Result<Option<String>> {
+        let start = (index * BLOCK) as u64;
+        let end = (start + BLOCK as u64).min(self.size_at_opening());
+        let line_break = start.saturating_sub(1);
+        let mut length = PROBE;
+        while length < BLOCK {
+            let data = self.read(line_break, (line_break + length as u64).min(end))?;
+            let first = if index == 0 {
+                Some(0)
             } else {
-                low = index + 1;
+                next_record(&data, 0, self.layout)
+            };
+            let stamp = first.and_then(|first| self.stamp_in(data.tail(first)));
+            if stamp.is_some() {
+                return Ok(stamp);
             }
-            stamps.insert(index, stamp);
+            length *= 8;
         }
-        Ok(low)
+        let block = self.text().block(index)?;
+        Ok(self.stamp_in(block.data.tail(block.core.start)))
     }
 
-    fn first_stamp(&self, blocks: Range<usize>) -> Result<Option<(usize, String)>> {
-        for index in blocks {
-            let block = self.text().block(index)?;
-            let mut records = Records::new(&block.data, self.layout)
-                .skip_while(|(start, _)| *start < block.core.start);
-            let entry = records.find_map(|(_, record)| Entry::read(record, self.layout));
-            if let Some(entry) = entry {
-                return Ok(Some((index, entry.stamp.into_owned())));
-            }
-        }
-        Ok(None)
+    fn stamp_in(&self, records: &[u8]) -> Option<String> {
+        let mut records = Records::new(records, self.layout);
+        let entry = records.find_map(|(_, record)| Entry::read(record, self.layout));
+        entry.map(|entry| entry.stamp.into_owned())
     }
 
     pub(crate) fn jobs(&self) -> Result<Jobs<'_>> {
@@ -213,9 +218,23 @@ impl Source {
 
     pub(crate) fn load(&self, job: Job) -> Result<Block> {
         match job {
-            Job::Numbered(index) => self.text().block(index),
+            Job::Numbered(index) => self.numbered_block(index),
             Job::Ready(block) => Ok(block),
         }
+    }
+
+    fn numbered_block(&self, index: usize) -> Result<Block> {
+        let text = self.text();
+        let mut block = text.block(index)?;
+        if self.needs_beginnings && block.core.start > 0 {
+            let known = self.last_beginning.lock().map_or(None, |last| last.clone());
+            let found = text.beginning_of_record_before(block.offset, known)?;
+            if let Ok(mut last) = self.last_beginning.lock() {
+                *last = Some(found.clone());
+            }
+            block.beginning_of_cut_record = found.text;
+        }
+        Ok(block)
     }
 
     pub(crate) fn reader(&self) -> Result<Box<dyn Read + Send + '_>> {

@@ -11,6 +11,7 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::thread;
 
 pub const LOGS: [&str; 3] = ["odoo17.log", "odoo20.log", "odoo20-json.log"];
 
@@ -51,11 +52,14 @@ impl TestFolder {
             .spawn()
             .unwrap();
         let mut stdin = child.stdin.take().unwrap();
-        if let Err(error) = stdin.write_all(input.as_bytes()) {
-            assert_eq!(error.kind(), ErrorKind::BrokenPipe);
-        }
-        drop(stdin);
-        child.wait_with_output().unwrap()
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                if let Err(error) = stdin.write_all(input.as_bytes()) {
+                    assert_eq!(error.kind(), ErrorKind::BrokenPipe);
+                }
+            });
+            child.wait_with_output().unwrap()
+        })
     }
 
     /// Runs the program, checks the exit code and returns the standard output.

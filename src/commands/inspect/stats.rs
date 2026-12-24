@@ -13,16 +13,26 @@ use crate::error::Result;
 use crate::record::{Format, Layout, Records};
 use crate::source::Source;
 
-const MOST_NAMES: usize = 10_000;
-const SLOWEST: usize = 100;
+const MOST_NAMES: usize = 100_000;
 
 type Counts = BTreeMap<String, u64>;
 
 #[derive(Default)]
 struct Route {
     count: u64,
+    timed: u64,
     seconds: f64,
-    longest: f64,
+    longest: Option<f64>,
+}
+
+impl Route {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a mean for the report needs no exact count"
+    )]
+    fn mean(&self) -> Option<f64> {
+        (self.timed > 0).then(|| self.seconds / self.timed as f64)
+    }
 }
 
 #[derive(Default)]
@@ -39,12 +49,20 @@ pub(super) struct Stats {
     statuses: Counts,
     routes: BTreeMap<String, Route>,
     slowest: Vec<(f64, String)>,
+    slowest_kept: usize,
     logins: Counts,
     has_requests_of_odoo_20: bool,
     has_requests_before_odoo_20: bool,
 }
 
 impl Stats {
+    pub(super) fn new(slowest_kept: usize) -> Self {
+        Self {
+            slowest_kept,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn read(&mut self, text: &[u8], layout: Layout) {
         for (_, record) in Records::new(text, layout) {
             if let Some(entry) = Entry::read(record, layout) {
@@ -90,23 +108,38 @@ impl Stats {
     fn add_request(&mut self, request: &Request) {
         count(&mut self.statuses, &request.status);
         let name = format!("{} {}", request.method, request.route);
-        let seconds = request.seconds.unwrap_or_default();
-        self.slowest.push((seconds, name.clone()));
-        if self.slowest.len() > SLOWEST * 4 {
-            self.trim_slowest();
+        if let Some(seconds) = request.seconds {
+            self.slowest.push((seconds, name.clone()));
+            if self.slowest.len() > self.slowest_kept.saturating_mul(4) {
+                self.trim_slowest();
+            }
         }
-        let is_known = self.routes.contains_key(&name);
-        if is_known || self.routes.len() < MOST_NAMES {
-            let route = self.routes.entry(name).or_default();
-            route.count += 1;
-            route.seconds += seconds;
-            route.longest = route.longest.max(seconds);
+        let route = Route {
+            count: 1,
+            timed: u64::from(request.seconds.is_some()),
+            seconds: request.seconds.unwrap_or_default(),
+            longest: request.seconds,
+        };
+        self.add_route(name, &route);
+    }
+
+    fn add_route(&mut self, name: String, new: &Route) {
+        if !self.routes.contains_key(&name) && self.routes.len() >= MOST_NAMES {
+            return;
         }
+        let route = self.routes.entry(name).or_default();
+        route.count += new.count;
+        route.timed += new.timed;
+        route.seconds += new.seconds;
+        route.longest = [route.longest, new.longest]
+            .into_iter()
+            .flatten()
+            .reduce(f64::max);
     }
 
     fn trim_slowest(&mut self) {
         self.slowest.sort_by(|one, two| two.0.total_cmp(&one.0));
-        self.slowest.truncate(SLOWEST);
+        self.slowest.truncate(self.slowest_kept);
     }
 
     pub(super) fn merge(&mut self, other: Self) {
@@ -127,14 +160,11 @@ impl Stats {
         ];
         for (own, new) in pairs {
             for (name, number) in new {
-                *own.entry(name).or_default() += number;
+                add(own, &name, number);
             }
         }
         for (name, new) in other.routes {
-            let route = self.routes.entry(name).or_default();
-            route.count += new.count;
-            route.seconds += new.seconds;
-            route.longest = route.longest.max(new.longest);
+            self.add_route(name, &new);
         }
         self.slowest.extend(other.slowest);
         self.trim_slowest();
@@ -207,12 +237,15 @@ impl Stats {
             "кількість", "середнє, с", "найдовше"
         )?;
         for (name, route) in self.top_routes(top) {
-            let (count, mean) = (grouped(route.count), mean(route));
-            writeln!(
-                output,
-                "  {count:>12} {mean:>10.3} {:>10.3}  {name}",
-                route.longest
-            )?;
+            let shown = |seconds: Option<f64>| {
+                seconds.map_or_else(|| "–".to_owned(), |seconds| format!("{seconds:.3}"))
+            };
+            let (count, mean) = (grouped(route.count), shown(route.mean()));
+            let longest = shown(route.longest);
+            writeln!(output, "  {count:>12} {mean:>10} {longest:>10}  {name}")?;
+        }
+        if self.slowest.is_empty() {
+            return Ok(());
         }
         writeln!(output, "\nНайповільніші запити, с")?;
         for (seconds, name) in self.slowest.iter().take(top) {
@@ -236,7 +269,7 @@ impl Stats {
                 json!({
                     "route": name,
                     "count": route.count,
-                    "mean_seconds": mean(route),
+                    "mean_seconds": route.mean(),
                     "max_seconds": route.longest,
                 })
             })
@@ -265,19 +298,15 @@ impl Stats {
     }
 }
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "a mean for the report needs no exact count"
-)]
-fn mean(route: &Route) -> f64 {
-    route.seconds / route.count.max(1) as f64
+fn count(counts: &mut Counts, name: &str) {
+    add(counts, name, 1);
 }
 
-fn count(counts: &mut Counts, name: &str) {
-    if let Some(number) = counts.get_mut(name) {
-        *number += 1;
+fn add(counts: &mut Counts, name: &str, number: u64) {
+    if let Some(known) = counts.get_mut(name) {
+        *known += number;
     } else if counts.len() < MOST_NAMES {
-        counts.insert(name.to_owned(), 1);
+        counts.insert(name.to_owned(), number);
     }
 }
 
@@ -325,7 +354,7 @@ fn signature(message: &[u8]) -> String {
     let text = String::from_utf8_lossy(message);
     let first = text.lines().next().unwrap_or_default().trim();
     if !text.contains("Traceback (most recent call last)") {
-        return shorten(first);
+        return without_numbers(first);
     }
     let is_exception = |line: &&str| {
         let name = line.split([':', ' ']).next().unwrap_or_default();
@@ -357,22 +386,21 @@ fn signature(message: &[u8]) -> String {
         let name: Vec<&str> = name.into_iter().rev().collect();
         format!(" у {} ({function})", name.join("/"))
     });
-    shorten(&format!("{kind}{place}"))
+    without_numbers(&format!("{kind}{place}"))
 }
 
-fn shorten(text: &str) -> String {
+fn without_numbers(text: &str) -> String {
     let mut result = String::new();
     let mut previous = ' ';
+    let mut is_in_number = false;
     for character in text.chars().take(120) {
-        let is_number = character.is_ascii_digit() && !previous.is_alphanumeric();
-        let is_inside = character.is_ascii_digit() && previous == 'N' && result.ends_with('N');
-        if is_number {
-            result.push('N');
-            previous = 'N';
-        } else if !is_inside {
-            result.push(character);
-            previous = character;
+        let is_digit = character.is_ascii_digit();
+        if is_digit && is_in_number {
+            continue;
         }
+        is_in_number = is_digit && !previous.is_alphanumeric();
+        result.push(if is_in_number { 'N' } else { character });
+        previous = character;
     }
     result
 }
@@ -392,6 +420,60 @@ mod tests {
         let expected = "odoo.exceptions.UserError у b/sale/order.py (confirm)";
         assert_eq!(signature(error(1).as_bytes()), expected);
         assert_eq!(signature(error(22).as_bytes()), expected);
-        assert_eq!(shorten("Order 15 failed for v2"), "Order N failed for v2");
+        for (text, expected) in [
+            ("Order 15 failed for v25", "Order N failed for v25"),
+            ("failed ORIGIN2 now", "failed ORIGIN2 now"),
+        ] {
+            assert_eq!(without_numbers(text), expected);
+        }
+    }
+
+    #[test]
+    fn names_over_the_limit_are_not_remembered() {
+        let full = |first: usize| {
+            let names = first..first + MOST_NAMES;
+            names.map(|number| (number.to_string(), 1)).collect()
+        };
+        let mut stats = Stats::new(10);
+        stats.errors = full(0);
+        let mut other = Stats::new(10);
+        other.errors = full(1);
+        stats.merge(other);
+        assert_eq!(stats.errors.len(), MOST_NAMES);
+        assert_eq!((stats.errors["0"], stats.errors["1"]), (1, 2));
+    }
+
+    #[test]
+    fn requests_without_duration_do_not_change_the_mean() {
+        let request = |seconds| Request {
+            method: "GET".into(),
+            route: "/web".into(),
+            status: "200".into(),
+            seconds,
+        };
+        let mut stats = Stats::new(10);
+        stats.add_request(&request(Some(2.0)));
+        stats.add_request(&request(None));
+        let route = &stats.routes["GET /web"];
+        assert_eq!((route.count, route.timed), (2, 1));
+        assert_eq!(route.mean().map(f64::to_bits), Some(2.0_f64.to_bits()));
+        assert_eq!(stats.slowest.len(), 1);
+    }
+
+    #[test]
+    fn a_route_without_durations_has_no_mean() {
+        let mut stats = Stats::new(10);
+        stats.add_request(&Request {
+            method: "GET".into(),
+            route: "/web".into(),
+            status: "200".into(),
+            seconds: None,
+        });
+        let mut shown = Vec::new();
+        stats.print_routes(10, &mut shown).unwrap();
+        let shown = String::from_utf8(shown).unwrap();
+        let row = shown.lines().last().unwrap();
+        let row: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(row, ["1", "–", "–", "GET", "/web"]);
     }
 }

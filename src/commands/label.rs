@@ -9,11 +9,11 @@ use crate::config::Settings;
 use crate::detect::login_kind;
 use crate::error::{Error, Result};
 use crate::kind::Kind;
-use crate::mask::{Key, Masker, Mode};
+use crate::mask::{Key, Masker, Mode, Secret};
 
 #[derive(Debug, Args)]
 pub(crate) struct Options {
-    /// Тип значення: email, phone, login, name, address, token, session, iban, ip
+    /// Тип значення: email, phone, login, name, address, token, session, iban, identity, ip
     #[arg(value_name = "ТИП")]
     kind: String,
     /// Файл із ключем, з яким очищено лог
@@ -55,7 +55,11 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
             } else {
                 kind
             };
-            output.write_all(&masker.mask(kind, value.as_bytes(), false))?;
+            output.write_all(&masker.mask(&Secret {
+                kind,
+                value: value.as_bytes(),
+                is_unlabelled: false,
+            }))?;
             writeln!(output)?;
         }
     }

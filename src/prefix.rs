@@ -1,6 +1,11 @@
 //! What Docker and journald write around every line of a log.
 
+use std::ops::Range;
+
+use memchr::memmem;
+
 use crate::bytes::{Bytes, has_shape, is_token};
+use crate::mask::mask_length;
 
 pub(crate) const PREFIX_LIMIT: usize = 512;
 const DOCKER_JSON: &[u8] = b"{\"log\":\"";
@@ -12,6 +17,13 @@ pub(crate) enum Prefix {
     Time,
     Journal,
     DockerJson,
+}
+
+/// How the lines of a record are written.
+#[derive(Clone, Copy)]
+pub(crate) struct Lines {
+    pub(crate) prefix: Prefix,
+    pub(crate) is_first_partial: bool,
 }
 
 impl Prefix {
@@ -35,6 +47,39 @@ impl Prefix {
         found.unwrap_or(0)
     }
 
+    /// Returns the places of the names of the container, the computer and the service.
+    pub(crate) fn names(self, line: &[u8]) -> Vec<Range<usize>> {
+        let line = line.cut(0, PREFIX_LIMIT);
+        let length = self.length(line);
+        match self {
+            Self::Compose if length > 0 => vec![container(line)],
+            Self::Journal => journal_names(line).map_or_else(Vec::new, Vec::from),
+            Self::None | Self::Compose | Self::Time | Self::DockerJson => Vec::new(),
+        }
+    }
+
+    pub(crate) fn lines_of(self, record: &[u8]) -> Lines {
+        Lines {
+            prefix: self,
+            is_first_partial: self.is_partial(record.cut(0, record.line_end(0))),
+        }
+    }
+
+    /// Tells whether Docker or Kubernetes may write a long line as several ones.
+    pub(crate) fn may_split_lines(self) -> bool {
+        matches!(self, Self::Time | Self::DockerJson)
+    }
+
+    /// Tells whether the next line continues this one.
+    pub(crate) fn is_partial(self, line: &[u8]) -> bool {
+        match self {
+            Self::Time => line.cut(0, self.length(line)).ends_with(b" P "),
+            Self::DockerJson => memmem::rfind(line, b"\",\"stream\":\"")
+                .is_some_and(|end| !ends_with_line_break(line.cut(0, end))),
+            Self::None | Self::Compose | Self::Journal => false,
+        }
+    }
+
     pub(crate) fn title(self) -> Option<&'static str> {
         match self {
             Self::None => None,
@@ -44,6 +89,14 @@ impl Prefix {
             Self::DockerJson => Some("файл Docker json-file"),
         }
     }
+}
+
+/// Tells the line break `\n` from the `\\n` of a text that was cut there.
+fn ends_with_line_break(text: &[u8]) -> bool {
+    text.strip_suffix(b"n").is_some_and(|head| {
+        let slashes = head.len() - head.skip_back(head.len(), |byte| byte == b'\\');
+        slashes % 2 == 1
+    })
 }
 
 /// Returns the length of `","stream":"stderr","time":"…"}` and the line break after it.
@@ -62,14 +115,27 @@ pub(crate) fn docker_json_end(text: &[u8]) -> Option<usize> {
 
 /// `odoo-1  | `; the name may be coloured.
 fn compose(line: &[u8]) -> Option<usize> {
-    let start = skip_colours(line, 0);
-    let end = line.skip(start, |byte| is_token(byte) || byte == b'.');
-    let bar = line.skip(end, |byte| byte == b' ');
-    if end == start || line.at(bar) != b'|' {
+    let name = container(line);
+    let bar = line.skip(name.end, |byte| byte == b' ');
+    if name.is_empty() || line.at(bar) != b'|' {
         return None;
     }
     let next = bar + 1 + usize::from(line.at(bar + 1) == b' ');
     Some(skip_colours(line, next))
+}
+
+fn container(line: &[u8]) -> Range<usize> {
+    let start = skip_colours(line, 0);
+    start..skip_name(line, start, |byte| is_token(byte) || byte == b'.')
+}
+
+/// Skips a name that may have masks in it.
+fn skip_name(line: &[u8], start: usize, is_part: impl Fn(u8) -> bool) -> usize {
+    let mut next = line.skip(start, &is_part);
+    while let Some(length) = mask_length(line.tail(next)) {
+        next = line.skip(next + length, &is_part);
+    }
+    next
 }
 
 /// `2026-12-22T16:05:02.123456789Z `, maybe with the `stdout F ` of Kubernetes after it.
@@ -84,11 +150,22 @@ fn moment(line: &[u8], start: usize) -> Option<usize> {
 
 /// `Dec 22 16:05:02 host odoo[27]: `, also with the time as `2026-12-22T16:05:02+0200`.
 fn journal(line: &[u8]) -> Option<usize> {
-    let host = iso_time(line, 0).or_else(|| short_time(line))?;
-    let unit = line.skip(host, |byte| byte > b' ') + 1;
-    let end = line.skip(unit, |byte| byte > b' ' && byte != b':');
-    let has_names = unit > host + 1 && end > unit;
-    (has_names && line.at(end) == b':').then(|| end + 1 + usize::from(line.at(end + 1) == b' '))
+    let [_, unit] = journal_names(line)?;
+    let end = line.skip(unit.end, |byte| byte > b' ' && byte != b':');
+    Some(end + 1 + usize::from(line.at(end + 1) == b' '))
+}
+
+/// Returns the places of the names of the computer and the service.
+fn journal_names(line: &[u8]) -> Option<[Range<usize>; 2]> {
+    let start = iso_time(line, 0).or_else(|| short_time(line))?;
+    let host = start..line.skip(start, |byte| byte > b' ');
+    let start = host.end + 1;
+    let unit = start..skip_name(line, start, |byte| {
+        byte > b' ' && !matches!(byte, b':' | b'[')
+    });
+    let end = line.skip(unit.end, |byte| byte > b' ' && byte != b':');
+    let has_names = !host.is_empty() && end > start && line.at(end) == b':';
+    has_names.then_some([host, unit])
 }
 
 /// Returns the offset after `2026-12-22T16:05:02.123Z ` or a similar time.
@@ -143,6 +220,22 @@ pub(crate) fn skip_colours(line: &[u8], mut index: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_docker_line_cut_after_an_escaped_line_break_is_partial() {
+        let line =
+            |text: &str| format!("{{\"log\":\"{text}\",\"stream\":\"stderr\",\"time\":\"1\"}}");
+        for (text, is_partial) in [
+            (r"end\n", false),
+            (r"end\\n", true),
+            (r"end\\\n", false),
+            ("end", true),
+            ("n", true),
+        ] {
+            let found = Prefix::DockerJson.is_partial(line(text).as_bytes());
+            assert_eq!(found, is_partial, "{text}");
+        }
+    }
 
     #[test]
     fn prefixes_are_measured() {

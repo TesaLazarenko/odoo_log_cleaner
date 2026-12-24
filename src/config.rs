@@ -88,7 +88,8 @@ impl Settings {
             let kind = settings.names.add(&entry.kind).ok_or_else(|| {
                 let kind = &entry.kind;
                 Error::Invalid(format!(
-                    "тип \"{kind}\" має складатися з малих латинських літер, цифр і підкреслень"
+                    "тип \"{kind}\" має починатися з малої латинської літери й далі містити лише \
+                     малі латинські літери, цифри та підкреслення"
                 ))
             })?;
             settings.rules.push(rule(entry, kind)?);
@@ -104,7 +105,7 @@ impl Settings {
     }
 
     pub(crate) fn engine(self, mode: Mode, key: &Key) -> Result<Engine> {
-        let detector = Detector::new(self.rules, &self.known_values)
+        let detector = Detector::new(self.rules, &self.known_values, self.disabled.clone())
             .ok_or_else(|| Error::Invalid("завеликий список відомих значень".to_owned()))?;
         let masker = Masker::new(mode, key, self.names)?;
         Ok(Engine::new(detector, masker, self.allowed, self.disabled))

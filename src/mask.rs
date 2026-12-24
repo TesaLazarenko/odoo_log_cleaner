@@ -12,6 +12,7 @@ use sha2::Sha256;
 use crate::bytes::{Bytes, hex_pair};
 use crate::error::{Error, Result};
 use crate::kind::{Kind, KindNames};
+use crate::view::percent_code;
 
 const KEY_LENGTH: usize = 32;
 const LABEL_DIGITS: usize = 12;
@@ -93,6 +94,18 @@ fn to_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
+pub(crate) struct Secret<'a> {
+    pub(crate) kind: Kind,
+    pub(crate) value: &'a [u8],
+    pub(crate) is_unlabelled: bool,
+}
+
+impl Secret<'_> {
+    fn is_comparable(&self) -> bool {
+        !self.is_unlabelled && self.kind.has_label()
+    }
+}
+
 pub(crate) struct Masker {
     mode: Mode,
     state: Hmac<Sha256>,
@@ -114,8 +127,9 @@ impl Masker {
         &self.names
     }
 
-    pub(crate) fn mask(&self, kind: Kind, value: &[u8], is_unlabelled: bool) -> Vec<u8> {
-        let label = self.mode == Mode::Label && !is_unlabelled && kind.has_label();
+    pub(crate) fn mask(&self, secret: &Secret<'_>) -> Vec<u8> {
+        let Secret { kind, value, .. } = *secret;
+        let label = self.mode == Mode::Label && secret.is_comparable();
         if kind == Kind::Ip && label {
             return self.fake_ip(value);
         }
@@ -127,39 +141,25 @@ impl Masker {
         format!("[{name}:{}]", to_hex(digest.cut(0, LABEL_DIGITS / 2))).into_bytes()
     }
 
-    pub(crate) fn same_length(
-        &self,
-        kind: Kind,
-        value: &[u8],
-        raw: &[u8],
-        offset: usize,
-    ) -> Vec<u8> {
-        if !kind.has_label() {
+    pub(crate) fn same_length(&self, secret: &Secret<'_>, raw: &[u8]) -> Vec<u8> {
+        if !secret.is_comparable() {
             return raw
                 .iter()
                 .map(|&byte| if byte == b'\n' { byte } else { b'*' })
                 .collect();
         }
-        let seed = self.digest(&normalize(kind, value));
+        let seed = self.digest(&normalize(secret.kind, secret.value));
         let mut noise = Noise {
             masker: self,
             seed,
             block: seed,
             index: 0,
         };
-        noise.skip(offset);
-        let is_ip = kind == Kind::Ip;
-        let mut result = substitute(raw, &mut noise, is_ip);
-        if result == raw
-            && let Some(byte) = result.iter_mut().rfind(|byte| byte.is_ascii_alphanumeric())
-        {
-            *byte = match *byte {
-                b'9' => b'8',
-                b'z' | b'Z' | b'f' | b'F' => *byte - 1,
-                other => other + 1,
-            };
+        let mut stand_in = substitute(raw, &mut noise, secret.kind == Kind::Ip);
+        if stand_in.text == raw {
+            stand_in.change_last_replaced();
         }
-        result
+        stand_in.text
     }
 
     fn digest(&self, value: &[u8]) -> [u8; 32] {
@@ -199,7 +199,7 @@ pub(crate) fn is_fake_ip(address: IpAddr) -> bool {
 
 /// Returns the length of the mask at the beginning of the text: `[EMAIL:9c1f03ab72de]`.
 pub(crate) fn mask_length(text: &[u8]) -> Option<usize> {
-    if text.first() != Some(&b'[') {
+    if text.first() != Some(&b'[') || !text.at(1).is_ascii_uppercase() {
         return None;
     }
     let name = text.skip(1, |byte| {
@@ -221,7 +221,8 @@ pub(crate) fn normalize(kind: Kind, value: &[u8]) -> Vec<u8> {
     match kind {
         Kind::Email => value.to_ascii_lowercase(),
         Kind::Phone => keep(u8::is_ascii_digit),
-        Kind::Iban => keep(u8::is_ascii_alphanumeric).to_ascii_uppercase(),
+        Kind::Identity if let Some(date) = date_of_arguments(value) => date,
+        Kind::Iban | Kind::Identity => keep(u8::is_ascii_alphanumeric).to_ascii_uppercase(),
         Kind::Session => value.cut(0, LOGGED_SESSION_LENGTH).to_vec(),
         Kind::Ip => {
             let text = String::from_utf8_lossy(value);
@@ -233,6 +234,17 @@ pub(crate) fn normalize(kind: Kind, value: &[u8]) -> Vec<u8> {
         }
         _ => value.to_vec(),
     }
+}
+
+/// Brings `1990, 5, 6` of `datetime.date(1990, 5, 6)` to `19900506`, as `1990-05-06`.
+fn date_of_arguments(value: &[u8]) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(value).ok()?;
+    let parts = text.split(',').map(|part| part.trim().parse::<u32>());
+    let parts: Vec<u32> = parts.map(std::result::Result::ok).collect::<Option<_>>()?;
+    let [year, month, day] = parts.as_slice() else {
+        return None;
+    };
+    Some(format!("{year}{month:02}{day:02}").into_bytes())
 }
 
 struct Noise<'a> {
@@ -254,68 +266,109 @@ impl Noise<'_> {
         byte
     }
 
-    fn skip(&mut self, count: usize) {
-        for _ in 0..count {
-            self.next();
-        }
-    }
-
     fn pick(&mut self, first: u8, count: u8) -> u8 {
         first + self.next() % count
     }
 }
 
+#[derive(Default)]
+struct StandIn {
+    text: Vec<u8>,
+    last_replaced: Option<usize>,
+}
+
+impl StandIn {
+    fn keep(&mut self, text: &[u8]) {
+        self.text.extend_from_slice(text);
+    }
+
+    fn replace(&mut self, replacement: &[u8]) {
+        self.text.extend_from_slice(replacement);
+        self.last_replaced = self.text.len().checked_sub(1);
+    }
+
+    /// The digit of a number in an IP address or of a code stays suitable for its place.
+    fn change_last_replaced(&mut self) {
+        let last = self
+            .last_replaced
+            .and_then(|index| self.text.get_mut(index));
+        if let Some(byte) = last {
+            *byte = match *byte {
+                b'0' | b'1' | b'a' | b'A' => *byte + 1,
+                other => other - 1,
+            };
+        }
+    }
+}
+
 /// Replaces letters with letters and digits with digits; escapes and punctuation stay.
-fn substitute(raw: &[u8], noise: &mut Noise<'_>, is_ip: bool) -> Vec<u8> {
-    let mut result = Vec::with_capacity(raw.len());
+fn substitute(raw: &[u8], noise: &mut Noise<'_>, is_ip: bool) -> StandIn {
+    let mut result = StandIn::default();
     let mut index = 0;
     while index < raw.len() {
-        let kept = escape_length(raw, index);
-        if kept > 0 {
-            result.extend_from_slice(raw.cut(index, index + kept));
-            index += kept;
+        if let Some(code) = percent_code(raw, index) {
+            let end = index + code.length;
+            if code.byte.is_ascii_alphanumeric() || code.byte >= 0x80 {
+                result.keep(raw.cut(index, end - 2));
+                result.replace(&hex_of_stand_in(code.byte, noise));
+            } else {
+                result.keep(raw.cut(index, end));
+            }
+            index = end;
+            continue;
+        }
+        if raw.at(index) == b'\\' {
+            let slashes = raw.skip(index, |byte| byte == b'\\');
+            let last = slashes - 1;
+            if is_unicode_escape(raw, last) {
+                let escape = escaped_letter(noise);
+                result.keep(raw.cut(index, last));
+                result.replace(&escape);
+                index = last + escape.len();
+            } else {
+                let has_letter = b"nrtbf".contains(&raw.at(slashes));
+                let end = slashes + usize::from(has_letter);
+                result.keep(raw.cut(index, end));
+                index = end;
+            }
             continue;
         }
         let byte = raw.at(index);
-        if is_unicode_escape(raw, index) {
-            let escape = escaped_letter(noise);
-            result.extend_from_slice(&escape);
-            index += escape.len();
-            continue;
-        }
-        result.push(match byte {
-            b'0'..=b'9' if is_ip => octet_digit(raw, index, noise, &result),
+        let replacement = match byte {
+            b'0'..=b'9' if is_ip => octet_digit(raw, index, noise, &result.text),
             b'0'..=b'9' => noise.pick(b'0', 10),
             b'a'..=b'f' if is_ip => noise.pick(b'a', 6),
             b'A'..=b'F' if is_ip => noise.pick(b'A', 6),
             b'a'..=b'z' | 0x80.. => noise.pick(b'a', 26),
             b'A'..=b'Z' => noise.pick(b'A', 26),
-            _ => byte,
-        });
+            _ => {
+                result.keep(&[byte]);
+                index += 1;
+                continue;
+            }
+        };
+        result.replace(&[replacement]);
         index += 1;
     }
     result
 }
 
 fn is_unicode_escape(raw: &[u8], index: usize) -> bool {
-    raw.cut(index, index + 2) == b"\\u" && hex_pair(raw, index + 2).is_some()
+    raw.cut(index, index + 2) == b"\\u"
+        && hex_pair(raw, index + 2).is_some()
+        && hex_pair(raw, index + 4).is_some()
 }
 
 fn escaped_letter(noise: &mut Noise<'_>) -> [u8; 6] {
     [b'\\', b'u', b'0', b'0', b'6', noise.pick(b'1', 9)]
 }
 
-/// Returns the length of an escape that must stay readable: `%40`, `\"`.
-fn escape_length(raw: &[u8], index: usize) -> usize {
-    match raw.at(index) {
-        b'%' => match hex_pair(raw, index + 1) {
-            Some(byte) if byte.is_ascii_alphanumeric() || byte >= 0x80 => 1,
-            Some(b'%') if hex_pair(raw, index + 3).is_some() => 3,
-            Some(_) => 3,
-            None => 0,
-        },
-        b'\\' if b"nrtbf\"'\\/".contains(&raw.at(index + 1)) => 2,
-        _ => 0,
+/// Returns the code of a random digit for a digit and of a random letter for another byte.
+fn hex_of_stand_in(byte: u8, noise: &mut Noise<'_>) -> [u8; 2] {
+    if byte.is_ascii_digit() {
+        [b'3', noise.pick(b'0', 10)]
+    } else {
+        [b'6', noise.pick(b'1', 9)]
     }
 }
 
@@ -344,8 +397,39 @@ mod tests {
         Masker::new(mode, &Key([7; KEY_LENGTH]), KindNames::default()).unwrap()
     }
 
+    fn secret(kind: Kind, value: &[u8]) -> Secret<'_> {
+        Secret {
+            kind,
+            value,
+            is_unlabelled: false,
+        }
+    }
+
     fn label(kind: Kind, value: &str) -> String {
-        String::from_utf8(masker(Mode::Label).mask(kind, value.as_bytes(), false)).unwrap()
+        let mask = masker(Mode::Label).mask(&secret(kind, value.as_bytes()));
+        String::from_utf8(mask).unwrap()
+    }
+
+    fn stand_in(kind: Kind, raw: &str) -> String {
+        let secret = secret(kind, raw.as_bytes());
+        let mask = masker(Mode::SameLength).same_length(&secret, raw.as_bytes());
+        assert_eq!(mask.len(), raw.len(), "{raw}");
+        String::from_utf8(mask).unwrap()
+    }
+
+    #[test]
+    fn a_number_in_brackets_is_not_a_mask() {
+        assert_eq!(mask_length(b"[27]: x"), None);
+        assert_eq!(mask_length(b"[4821]"), None);
+        assert_eq!(mask_length(b"[RULE_2]"), Some(8));
+    }
+
+    #[test]
+    fn both_forms_of_a_date_have_one_label() {
+        let date = normalize(Kind::Identity, b"1990-05-06");
+        assert_eq!(date, b"19900506");
+        assert_eq!(normalize(Kind::Identity, b"1990, 5, 6"), date);
+        assert_eq!(normalize(Kind::Identity, b"ab 12, 5"), b"AB125");
     }
 
     #[test]
@@ -397,7 +481,10 @@ mod tests {
         let masker = Masker::new(Mode::Label, &Key([7; KEY_LENGTH]), names).unwrap();
         for kind in kinds {
             for is_unlabelled in [false, true] {
-                let mask = masker.mask(kind, b"value", is_unlabelled);
+                let mask = masker.mask(&Secret {
+                    is_unlabelled,
+                    ..secret(kind, b"value")
+                });
                 assert_eq!(mask_length(&mask), Some(mask.len()), "{kind:?}");
             }
         }
@@ -420,8 +507,8 @@ mod tests {
     #[test]
     fn redacted_masks_have_no_label() {
         let masker = masker(Mode::Redact);
-        assert_eq!(masker.mask(Kind::Ip, b"10.0.0.1", false), b"[IP]");
-        assert_eq!(masker.mask(Kind::Email, b"olena@a.b", false), b"[EMAIL]");
+        assert_eq!(masker.mask(&secret(Kind::Ip, b"10.0.0.1")), b"[IP]");
+        assert_eq!(masker.mask(&secret(Kind::Email, b"olena@a.b")), b"[EMAIL]");
     }
 
     #[test]
@@ -442,52 +529,86 @@ mod tests {
 
     #[test]
     fn stand_ins_keep_the_shape() {
-        let masker = masker(Mode::SameLength);
-        let mask = |kind, raw: &[u8]| {
-            let text = masker.same_length(kind, raw, raw, 0);
-            assert_eq!(text.len(), raw.len());
+        let mask = |kind, raw: &str| {
+            let text = stand_in(kind, raw);
             assert_ne!(text, raw);
-            String::from_utf8(text).unwrap()
+            text
         };
-        let email = mask(Kind::Email, b"olena%40acme.example");
+        let email = mask(Kind::Email, "olena%40acme.example");
         assert_eq!((&email[5..8], &email[12..13]), ("%40", "."));
         for ip in ["10.1.22.255", "8.8.8.8", "203.0.113.7", "1.1.1.1"] {
-            assert!(
-                mask(Kind::Ip, ip.as_bytes()).parse::<Ipv4Addr>().is_ok(),
-                "{ip}"
-            );
+            assert!(mask(Kind::Ip, ip).parse::<Ipv4Addr>().is_ok(), "{ip}");
         }
-        assert!(mask(Kind::Ip, b"2001:db8::1f").parse::<Ipv6Addr>().is_ok());
-        assert_eq!(mask(Kind::Password, b"it\\'s"), "*****");
+        assert!(mask(Kind::Ip, "2001:db8::1f").parse::<Ipv6Addr>().is_ok());
+        assert_eq!(mask(Kind::Password, "it\\'s"), "*****");
     }
 
     #[test]
     fn escaped_stand_ins_stay_valid_json() {
-        let raw = br#"\u041e\u043b\"\n"#;
-        let text = masker(Mode::SameLength).same_length(Kind::Name, raw, raw, 0);
-        assert_eq!(text.len(), raw.len());
-        let quoted = [b"\"", text.as_slice(), b"\""].concat();
-        let decoded: String = serde_json::from_slice(&quoted).unwrap();
+        let text = stand_in(Kind::Name, r#"\u041e\u043b\"\n"#);
+        let decoded: String = serde_json::from_str(&format!("\"{text}\"")).unwrap();
         assert!(decoded.ends_with("\"\n") && decoded.len() == 4, "{decoded}");
     }
 
     #[test]
-    fn long_stand_ins_do_not_repeat() {
-        let raw = [b'a'; 96];
-        let text = masker(Mode::SameLength).same_length(Kind::Token, &raw, &raw, 0);
-        let blocks: Vec<&[u8]> = text.chunks(32).collect();
-        assert!(blocks[0] != blocks[1] && blocks[1] != blocks[2] && blocks[0] != blocks[2]);
+    fn encoded_stand_ins_can_be_decoded() {
+        let text = stand_in(Kind::Email, "olena%2540acme");
+        assert_eq!(&text[5..10], "%2540");
+        for raw in ["%D0%BE", "%25D0%25BE", "a%31"] {
+            let text = stand_in(Kind::Login, raw);
+            assert_ne!(text, raw);
+            let mut codes = text.match_indices('%');
+            assert!(codes.all(|(at, _)| hex_pair(text.as_bytes(), at + 1).is_some()));
+        }
     }
 
     #[test]
-    fn pieces_of_a_value_continue_its_stand_in() {
-        let masker = masker(Mode::SameLength);
-        let value = [b'a'; 40];
-        let mask = |raw: &[u8], offset| masker.same_length(Kind::Token, &value, raw, offset);
-        for middle in [5, 35] {
-            let (first, rest) = value.split_at(middle);
-            let joined = [mask(first, 0), mask(rest, middle)].concat();
-            assert_eq!(joined, mask(&value, 0), "{middle}");
+    fn a_cut_unicode_escape_keeps_the_length() {
+        stand_in(Kind::Login, r"CORP\udad");
+    }
+
+    #[test]
+    fn a_stand_in_never_equals_the_value() {
+        for byte in (b'0'..=b'9').chain(b'a'..=b'z').chain(b'A'..=b'Z') {
+            let raw = char::from(byte).to_string();
+            assert_ne!(stand_in(Kind::Token, &raw), raw);
+            if byte.is_ascii_digit() {
+                assert_ne!(stand_in(Kind::Ip, &raw), raw);
+                assert!(stand_in(Kind::Login, &format!(r"{raw}\t")).ends_with(r"\t"));
+                assert!(stand_in(Kind::Login, &format!("{raw}%40")).ends_with("%40"));
+            }
         }
+    }
+
+    #[test]
+    fn an_octet_changed_by_force_stays_an_octet() {
+        for octet in 0..=255_u8 {
+            let text = octet.to_string().into_bytes();
+            let last_replaced = Some(text.len() - 1);
+            let mut stand_in = StandIn {
+                text,
+                last_replaced,
+            };
+            stand_in.change_last_replaced();
+            let changed: u8 = String::from_utf8(stand_in.text).unwrap().parse().unwrap();
+            assert_ne!(changed, octet);
+        }
+    }
+
+    #[test]
+    fn unlabelled_values_become_asterisks() {
+        let secret = Secret {
+            is_unlabelled: true,
+            ..secret(Kind::Login, b"MyS3cretPass")
+        };
+        let mask = masker(Mode::SameLength).same_length(&secret, secret.value);
+        assert_eq!(mask, [b'*'; 12]);
+    }
+
+    #[test]
+    fn long_stand_ins_do_not_repeat() {
+        let text = stand_in(Kind::Token, &"a".repeat(96));
+        let blocks: Vec<&[u8]> = text.as_bytes().chunks(32).collect();
+        assert!(blocks[0] != blocks[1] && blocks[1] != blocks[2] && blocks[0] != blocks[2]);
     }
 }

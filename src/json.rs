@@ -5,6 +5,7 @@ use std::ops::Range;
 use memchr::memchr2;
 
 use crate::bytes::Bytes;
+use crate::detect::Secrecy;
 
 const DEPTH_LIMIT: usize = 128;
 
@@ -15,29 +16,37 @@ pub(crate) struct Value {
     pub(crate) secret_name: Option<Range<usize>>,
     pub(crate) content: Range<usize>,
     pub(crate) is_quoted: bool,
+    pub(crate) is_top_level: bool,
+    pub(crate) is_in_credentials: bool,
 }
 
-impl Value {
-    pub(crate) fn shifted(&self, offset: usize) -> Self {
-        let shift = |range: &Range<usize>| range.start + offset..range.end + offset;
-        Self {
-            name: shift(&self.name),
-            header: self.header.as_ref().map(shift),
-            secret_name: self.secret_name.as_ref().map(shift),
-            content: shift(&self.content),
-            is_quoted: self.is_quoted,
-        }
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Contents {
+    pub(crate) names: Vec<Range<usize>>,
+    pub(crate) values: Vec<Value>,
+}
+
+#[derive(Clone)]
+struct Secret {
+    name: Range<usize>,
+    secrecy: Secrecy,
+    is_in_credentials: bool,
+}
+
+impl Secret {
+    fn holds_credentials(&self) -> bool {
+        self.is_in_credentials || self.secrecy == Secrecy::AnyValueExceptFields
     }
 }
 
 struct Reader<'a, F> {
     text: &'a [u8],
     position: usize,
-    is_secret: F,
-    found: Vec<Value>,
+    secrecy: F,
+    found: Contents,
 }
 
-impl<F: Fn(&[u8]) -> bool> Reader<'_, F> {
+impl<F: Fn(&[u8]) -> Option<Secrecy>> Reader<'_, F> {
     /// Returns the first byte after the filler.
     fn skip_filler(&mut self) -> u8 {
         let is_filler = |byte: u8| byte.is_ascii_whitespace() || matches!(byte, b',' | b':');
@@ -66,21 +75,30 @@ impl<F: Fn(&[u8]) -> bool> Reader<'_, F> {
         (self.position > start).then_some(start..self.position)
     }
 
-    fn is_secret(&self, name: &Range<usize>) -> bool {
-        (self.is_secret)(self.text.cut(name.start, name.end))
+    /// Returns the secret with this name, unless it hides fewer values than the outer one.
+    fn secret_inside(&self, name: &Range<usize>, outer: Option<&Secret>) -> Option<Secret> {
+        let secrecy = (self.secrecy)(self.text.cut(name.start, name.end));
+        let own = secrecy.map(|secrecy| Secret {
+            name: name.clone(),
+            secrecy,
+            is_in_credentials: outer.is_some_and(Secret::holds_credentials),
+        });
+        let is_enough =
+            |own: &Secret| outer.is_none_or(|outer| own.secrecy.replaces(outer.secrecy));
+        own.filter(is_enough).or_else(|| outer.cloned())
     }
 
     fn value(
         &mut self,
         name: &Range<usize>,
         header: Option<&Range<usize>>,
-        secret_name: Option<&Range<usize>>,
+        secret: Option<&Secret>,
         depth: usize,
     ) -> Option<()> {
         let first = self.skip_filler();
         match first {
-            b'{' => return self.object(secret_name, depth.checked_sub(1)?),
-            b'[' => return self.list(name, header, secret_name, depth.checked_sub(1)?),
+            b'{' => return self.object(secret, depth.checked_sub(1)?),
+            b'[' => return self.list(name, header, secret, depth.checked_sub(1)?),
             _ => {}
         }
         let is_quoted = first == b'"';
@@ -89,17 +107,19 @@ impl<F: Fn(&[u8]) -> bool> Reader<'_, F> {
         } else {
             self.scalar()?
         };
-        self.found.push(Value {
+        self.found.values.push(Value {
             name: name.clone(),
             header: header.cloned(),
-            secret_name: secret_name.cloned(),
+            secret_name: secret.map(|secret| secret.name.clone()),
             content,
             is_quoted,
+            is_top_level: depth == DEPTH_LIMIT,
+            is_in_credentials: secret.is_some_and(|secret| secret.is_in_credentials),
         });
         Some(())
     }
 
-    fn object(&mut self, secret_name: Option<&Range<usize>>, depth: usize) -> Option<()> {
+    fn object(&mut self, outer: Option<&Secret>, depth: usize) -> Option<()> {
         self.position += 1;
         while self.skip_filler() == b'"' {
             let name = self.string()?;
@@ -109,8 +129,9 @@ impl<F: Fn(&[u8]) -> bool> Reader<'_, F> {
             if self.text.at(colon) != b':' {
                 return None;
             }
-            let own = self.is_secret(&name).then_some(&name);
-            self.value(&name, None, own.or(secret_name), depth)?;
+            self.found.names.push(name.clone());
+            let secret = self.secret_inside(&name, outer);
+            self.value(&name, None, secret.as_ref(), depth)?;
         }
         self.close(b'}')
     }
@@ -119,22 +140,23 @@ impl<F: Fn(&[u8]) -> bool> Reader<'_, F> {
         &mut self,
         name: &Range<usize>,
         header: Option<&Range<usize>>,
-        secret_name: Option<&Range<usize>>,
+        outer: Option<&Secret>,
         depth: usize,
     ) -> Option<()> {
         self.position += 1;
         let mut own_header = None;
+        let mut secret = outer.cloned();
         if self.skip_filler() == b'"' {
             let start = self.position;
-            own_header = Some(self.string()?);
+            let string = self.string()?;
             self.position = start;
-            self.value(name, header, secret_name, depth)?;
+            self.value(name, header, outer, depth)?;
+            secret = self.secret_inside(&string, outer);
+            own_header = Some(string);
         }
-        let own_secret = own_header.as_ref().filter(|header| self.is_secret(header));
         let header = own_header.as_ref().or(header);
-        let secret_name = own_secret.or(secret_name);
         while !matches!(self.skip_filler(), b']' | b'}') {
-            self.value(name, header, secret_name, depth)?;
+            self.value(name, header, secret.as_ref(), depth)?;
         }
         self.close(b']')
     }
@@ -150,12 +172,15 @@ impl<F: Fn(&[u8]) -> bool> Reader<'_, F> {
 ///
 /// It is not `serde_json`, because Python writes `NaN` and logs have broken UTF-8: secrets of such
 /// records must be found too.
-pub(crate) fn values(text: &[u8], is_secret: impl Fn(&[u8]) -> bool) -> Option<Vec<Value>> {
+pub(crate) fn contents(
+    text: &[u8],
+    secrecy: impl Fn(&[u8]) -> Option<Secrecy>,
+) -> Option<Contents> {
     let mut reader = Reader {
         text,
         position: 0,
-        is_secret,
-        found: Vec::new(),
+        secrecy,
+        found: Contents::default(),
     };
     if reader.skip_filler() != b'{' {
         return None;
@@ -171,9 +196,17 @@ mod tests {
 
     type Described<'a> = (&'a str, Option<&'a str>, &'a str, Option<&'a str>);
 
+    fn values(text: &[u8], secrecy: impl Fn(&[u8]) -> Option<Secrecy>) -> Vec<Value> {
+        contents(text, secrecy).unwrap().values
+    }
+
     fn described(text: &str) -> Vec<Described<'_>> {
-        let is_secret = |name: &[u8]| matches!(name, b"password" | b"cookie");
-        let found = values(text.as_bytes(), is_secret).unwrap().into_iter();
+        let secrecy = |name: &[u8]| match name {
+            b"password" | b"cookie" => Some(Secrecy::AnyValue),
+            b"email" => Some(Secrecy::ValuesOfKnownShape),
+            _ => None,
+        };
+        let found = values(text.as_bytes(), secrecy).into_iter();
         found
             .map(|value| {
                 let header = value.header.map(|name| &text[name]);
@@ -264,14 +297,11 @@ mod tests {
     }
 
     #[test]
-    fn places_are_shifted_to_the_whole_record() {
-        let text = br#"odoo-1  | {"x": ["login", "olena"]}"#;
-        let value = values(&text[10..], |_| true).unwrap()[1].shifted(10);
-        assert_eq!(&text[value.name], b"x");
-        assert_eq!(&text[value.header.clone().unwrap()], b"login");
-        assert_eq!(value.secret_name, value.header);
-        assert_eq!(&text[value.content], b"olena");
-        assert!(value.is_quoted);
+    fn names_of_all_fields_are_returned() {
+        let text = br#"{"a": 1, "b@c.example": {"d": []}, "e": [{"f": {}}, ["g", 2]]}"#;
+        let names = contents(text, |_| None).unwrap().names;
+        let names: Vec<&[u8]> = names.into_iter().map(|name| &text[name]).collect();
+        assert_eq!(names, [&b"a"[..], b"b@c.example", b"d", b"e", b"f"]);
     }
 
     #[test]
@@ -292,7 +322,7 @@ mod tests {
             "{\"a\": [1}}",
             "{\"a\": [1]",
         ] {
-            assert_eq!(values(text.as_bytes(), |_| false), None, "{text}");
+            assert_eq!(contents(text.as_bytes(), |_| None), None, "{text}");
         }
     }
 
@@ -318,12 +348,37 @@ mod tests {
     }
 
     #[test]
+    fn a_name_that_hides_fewer_values_does_not_replace_the_secret() {
+        let password = Some("password");
+        assert_eq!(
+            described(r#"{"password": {"email": "A", "x": ["email", "B"]}, "email": "C"}"#),
+            [
+                ("email", None, "A", password),
+                ("x", None, "email", password),
+                ("x", Some("email"), "B", password),
+                ("email", None, "C", Some("email")),
+            ]
+        );
+        assert_eq!(
+            described(r#"{"email": {"password": "A"}}"#),
+            [("password", None, "A", password)]
+        );
+    }
+
+    #[test]
+    fn only_fields_of_the_record_are_on_the_top_level() {
+        let text = br#"{"a": 1, "b": {"c": 2}, "d": [3], "e": "4"}"#;
+        let found = values(text, |_| None);
+        let is_top_level: Vec<bool> = found.iter().map(|value| value.is_top_level).collect();
+        assert_eq!(is_top_level, [true, false, false, true]);
+    }
+
+    #[test]
     fn only_strings_are_quoted() {
         let text = br#"{"a": "1", "b": 1, "c": null, "d": ["", true]}"#;
-        let found = values(text, |_| false).unwrap();
+        let found = values(text, |_| None);
         let quoted: Vec<bool> = found.iter().map(|value| value.is_quoted).collect();
         assert_eq!(quoted, [true, false, false, true, false]);
-        assert!(!found[1].shifted(5).is_quoted);
         assert!(found[3].content.is_empty());
     }
 
@@ -332,7 +387,7 @@ mod tests {
         for (open, close) in [("[", "]"), ("{\"b\":", "}")] {
             let is_read = |count: usize| {
                 let text = format!("{{\"a\": {}1{}}}", open.repeat(count), close.repeat(count));
-                values(text.as_bytes(), |_| false).is_some()
+                contents(text.as_bytes(), |_| None).is_some()
             };
             assert!(is_read(DEPTH_LIMIT));
             assert!(!is_read(DEPTH_LIMIT + 1));
@@ -344,7 +399,8 @@ mod tests {
     fn records_of_python_with_broken_text_are_read() {
         let text =
             b"{\"n\": NaN, \"m\": -Infinity, \"t\": \"\xff\t\", \"password\": {\"old\": \"A\"}}";
-        let found = values(text, |name| name == b"password").unwrap();
+        let secrecy = |name: &[u8]| (name == b"password").then_some(Secrecy::AnyValue);
+        let found = values(text, secrecy);
         assert_eq!(found.len(), 4);
         assert!(found[3].secret_name.is_some());
     }

@@ -1,16 +1,17 @@
 //! Cleaning of single records and blocks of records.
 
+use std::iter;
 use std::ops::Range;
 
 use crate::bytes::Bytes;
-use crate::detect::{Detector, Method, Span};
+use crate::detect::{Detector, Method, SHORTEST_PIN, Span, Surroundings};
 use crate::entry::Entry;
 use crate::filter::Filter;
 use crate::json;
 use crate::kind::Kind;
 use crate::known::{Collector, Known};
-use crate::mask::{Masker, Mode};
-use crate::prefix::Prefix;
+use crate::mask::{Masker, Mode, Secret};
+use crate::prefix::{Lines, Prefix};
 use crate::record::{Format, Header, Layout, Records};
 use crate::view::View;
 
@@ -18,25 +19,23 @@ pub(crate) struct Block {
     pub(crate) data: Vec<u8>,
     pub(crate) core: Range<usize>,
     pub(crate) offset: u64,
+    pub(crate) beginning_of_cut_record: Option<Vec<u8>>,
 }
 
 struct Part<'a> {
     start: usize,
+    beginning_of_cut_record: Option<&'a [u8]>,
     record: &'a [u8],
     core: Range<usize>,
 }
 
-impl Part<'_> {
-    fn continues_a_record(&self) -> bool {
-        self.core.start > 0
-    }
-}
-
 impl<'a> Part<'a> {
-    fn new(block: &Block, start: usize, record: &'a [u8]) -> Option<Self> {
+    fn new(block: &'a Block, start: usize, record: &'a [u8]) -> Option<Self> {
         let core = block.core.start.max(start)..block.core.end.min(start + record.len());
+        let beginning = block.beginning_of_cut_record.as_deref();
         (core.start < core.end).then(|| Self {
             start,
+            beginning_of_cut_record: beginning.filter(|_| start == 0),
             record,
             core: core.start - start..core.end - start,
         })
@@ -48,7 +47,8 @@ pub(crate) struct Finding {
     pub(crate) span: Span,
     pub(crate) value: Vec<u8>,
     pub(crate) pieces: Vec<Range<usize>>,
-    needs_quotes: bool,
+    /// What stands around the mask of a JSON number.
+    quote: &'static [u8],
 }
 
 impl Finding {
@@ -65,9 +65,42 @@ impl Finding {
     }
 }
 
+#[derive(Default)]
+struct Context<'a> {
+    around: Surroundings<'a>,
+    needs_quotes: bool,
+}
+
+struct Search {
+    findings: Vec<Finding>,
+    mentions_person: bool,
+    may_describe_person: bool,
+}
+
+/// Returns the name that tells how to hide the value, unless it is the logger of the record.
+fn name_of<'a>(text: &'a [u8], value: &json::Value) -> Option<&'a [u8]> {
+    let name = value.secret_name.as_ref().or(value.header.as_ref());
+    let name = name.unwrap_or(&value.name);
+    let name = text.cut(name.start, name.end);
+    let is_logger = value.is_top_level && name == b"name";
+    (!is_logger).then_some(name)
+}
+
+/// Tells the count in `"passwords": 3` from the codes in `"pins": [4821, "7733"]` and in
+/// `"pins": {"bob": 4821}`.
+fn may_be_count(text: &[u8], value: &json::Value) -> bool {
+    let before = text.skip_back(value.content.start, |byte| byte.is_ascii_whitespace());
+    let is_alone = text.before(before) == b':' && value.secret_name.as_ref() == Some(&value.name);
+    !value.is_quoted && (is_alone || value.content.len() < SHORTEST_PIN)
+}
+
+/// Makes a valid JSON number of a mask.
 fn keep_number(mut mask: Vec<u8>) -> Vec<u8> {
+    let first_digit = usize::from(mask.first() == Some(&b'-'));
     for (index, byte) in mask.iter_mut().enumerate() {
-        if *byte == b'*' || (index == 0 && *byte == b'0') {
+        let is_sign = index < first_digit;
+        let is_leading_zero = index == first_digit && *byte == b'0';
+        if is_leading_zero || !(is_sign || byte.is_ascii_digit() || *byte == b'.') {
             *byte = b'1';
         }
     }
@@ -96,6 +129,30 @@ fn merge(found: &mut Vec<Finding>, others: Vec<Finding>) {
     if found.len() > before {
         found.sort_by_key(Finding::start);
     }
+}
+
+/// Returns the places of the names before the message: of the container or the computer in every
+/// line, of the database and the logger in the header.
+fn names_around_message(record: &[u8], layout: Layout) -> Vec<Range<usize>> {
+    let mut places = Vec::new();
+    let mut add = |start: usize, names: &[Range<usize>]| {
+        let names = names.iter();
+        places.extend(names.map(|name| start + name.start..start + name.end));
+    };
+    if matches!(layout.prefix, Prefix::Compose | Prefix::Journal) {
+        let mut start = 0;
+        while start < record.len() {
+            add(start, &layout.prefix.names(record.tail(start)));
+            start = record.line_end(start) + 1;
+        }
+    }
+    if layout.format == Format::Text {
+        let start = layout.prefix.length(record);
+        if let Some(header) = Header::parse(record.tail(start)) {
+            add(start, &header.names());
+        }
+    }
+    places
 }
 
 fn covered(ranges: &[Range<usize>], piece: &Range<usize>) -> usize {
@@ -149,29 +206,45 @@ impl Engine {
     }
 
     pub(crate) fn find(&self, record: &[u8], layout: Layout) -> Vec<Finding> {
+        let mut found = self.find_in_message(record, layout);
+        if self.detector.has_own_values() {
+            for range in names_around_message(record, layout) {
+                let raw = record.cut(range.start, range.end);
+                let view = View::new(raw, range.start, Prefix::None.lines_of(raw));
+                found.extend(self.find_own_values(&view));
+            }
+            found.sort_by_key(Finding::start);
+        }
+        found
+    }
+
+    fn find_own_values(&self, view: &View<'_>) -> Vec<Finding> {
+        let spans = self.detector.detect_own_values(view);
+        self.findings(view, spans, false)
+    }
+
+    fn find_in_message(&self, record: &[u8], layout: Layout) -> Vec<Finding> {
         let start = layout.prefix.length(record);
-        if layout.format == Format::Json && layout.prefix == Prefix::DockerJson {
-            return self.find_in_docker(record, start);
+        let lines = layout.prefix.lines_of(record);
+        if layout.has_split_json() {
+            return self.find_in_split_json(record, start, lines);
         }
         if layout.format == Format::Json
-            && let Some(values) = json::values(record.tail(start), |name| {
-                is_not_logger(&name) && self.detector.is_sensitive(name)
-            })
+            && let Some(found) = self.find_in_json(record.tail(start), start)
         {
-            let find = |value: &json::Value| self.find_in_json(record, &value.shifted(start));
-            return values.iter().flat_map(find).collect();
+            return found;
         }
         let header = match layout.format {
             Format::Text => Header::parse(record.tail(start)),
             Format::Json | Format::Plain => None,
         };
         let message = start + header.map_or(0, |header| header.message_start);
-        let view = View::new(record.tail(message), message, layout.prefix);
-        self.find_in_view(&view, None, false)
+        let view = View::new(record.tail(message), message, lines);
+        self.find_in_view(&view, &Context::default()).findings
     }
 
-    fn find_in_docker(&self, record: &[u8], start: usize) -> Vec<Finding> {
-        let view = View::without_prefixes(record.tail(start), start, Prefix::DockerJson);
+    fn find_in_split_json(&self, record: &[u8], start: usize, lines: Lines) -> Vec<Finding> {
+        let view = View::without_prefixes(record.tail(start), start, lines);
         let layout = Layout {
             format: Format::Json,
             prefix: Prefix::None,
@@ -180,39 +253,104 @@ impl Engine {
         for finding in &mut found {
             let pieces = finding.pieces.iter();
             finding.pieces = pieces.flat_map(|piece| view.pieces(piece)).collect();
+            if lines.prefix == Prefix::DockerJson && !finding.quote.is_empty() {
+                finding.quote = b"\\\"";
+            }
         }
         found
     }
 
-    fn find_in_json(&self, record: &[u8], value: &json::Value) -> Vec<Finding> {
-        if !value.is_quoted && value.secret_name.is_none() {
-            return Vec::new();
+    /// Returns `None` if the text is not a JSON record.
+    fn find_in_json(&self, text: &[u8], base: usize) -> Option<Vec<Finding>> {
+        let contents = json::contents(text, |name| self.detector.secrecy(name))?;
+        let find = |value: &json::Value, is_near_person: bool| {
+            let raw = text.cut(value.content.start, value.content.end);
+            let view = View::from_json(raw, base + value.content.start);
+            let context = Context {
+                around: Surroundings {
+                    name: name_of(text, value),
+                    may_be_count: may_be_count(text, value),
+                    is_in_credentials: value.is_in_credentials,
+                    is_near_person,
+                },
+                needs_quotes: !value.is_quoted,
+            };
+            self.find_in_view(&view, &context)
+        };
+        let values = contents.values.iter();
+        let values = values.filter(|value| {
+            let content = text.cut(value.content.start, value.content.end);
+            let is_known_field = value.is_quoted || value.secret_name.is_some();
+            is_known_field || self.detector.may_be_secret_number(content)
+        });
+        let mut searches: Vec<_> = values.map(|value| (value, find(value, false))).collect();
+        let may_describe_person = searches
+            .iter()
+            .any(|(_, search)| search.may_describe_person);
+        let mentions_person = || {
+            let mut names = contents.names.iter();
+            searches.iter().any(|(_, search)| search.mentions_person)
+                || names.any(|name| self.detector.is_contact(text.cut(name.start, name.end)))
+        };
+        if may_describe_person && mentions_person() {
+            for (value, search) in &mut searches {
+                if search.may_describe_person && !search.mentions_person {
+                    *search = find(value, true);
+                }
+            }
         }
-        let name = value.secret_name.as_ref().or(value.header.as_ref());
-        let name = name.unwrap_or(&value.name);
-        let name = Some(record.cut(name.start, name.end)).filter(is_not_logger);
-        let raw = record.cut(value.content.start, value.content.end);
-        let view = View::from_json(raw, value.content.start);
-        self.find_in_view(&view, name, !value.is_quoted)
+        let mut found: Vec<Finding> = searches
+            .into_iter()
+            .flat_map(|(_, search)| search.findings)
+            .collect();
+        let is_unusual = |name: &[u8]| {
+            let is_letter = |byte: &u8| byte.is_ascii_alphabetic() || *byte == b'_';
+            !name.iter().all(is_letter)
+        };
+        for name in &contents.names {
+            let raw = text.cut(name.start, name.end);
+            let view = || View::from_json(raw, base + name.start);
+            if is_unusual(raw) {
+                found.extend(self.find_in_view(&view(), &Context::default()).findings);
+            } else if self.detector.has_own_values() {
+                found.extend(self.find_own_values(&view()));
+            }
+        }
+        found.sort_by_key(Finding::start);
+        Some(found)
     }
 
-    fn find_in_view(
-        &self,
-        view: &View<'_>,
-        name: Option<&[u8]>,
-        needs_quotes: bool,
-    ) -> Vec<Finding> {
-        let mut found = self.collect(view, name, needs_quotes);
-        if let Some(other) = view.without_quoted_printable() {
-            merge(&mut found, self.collect(&other, name, needs_quotes));
+    fn find_in_view(&self, view: &View<'_>, context: &Context<'_>) -> Search {
+        let mut search = self.search(view, context);
+        let others = [view.without_quoted_printable(), view.with_decoded_xml()];
+        for other in others.into_iter().flatten() {
+            let other = self.search(&other, context);
+            merge(&mut search.findings, other.findings);
+            search.mentions_person |= other.mentions_person;
+            search.may_describe_person |= other.may_describe_person;
         }
-        found
+        search
     }
 
-    fn collect(&self, view: &View<'_>, name: Option<&[u8]>, needs_quotes: bool) -> Vec<Finding> {
-        let mut found = Vec::new();
-        let mut spans = self.detector.detect_in(view, name);
+    fn search(&self, view: &View<'_>, context: &Context<'_>) -> Search {
+        let detection = self.detector.detect_in(view, &context.around);
+        let mut spans = detection.spans;
         self.known.extend(view.text(), &mut spans);
+        if context.needs_quotes {
+            spans.truncate(1);
+            for span in &mut spans {
+                span.range = 0..view.text().len();
+            }
+        }
+        Search {
+            findings: self.findings(view, spans, context.needs_quotes),
+            mentions_person: detection.mentions_person,
+            may_describe_person: detection.may_describe_person,
+        }
+    }
+
+    fn findings(&self, view: &View<'_>, spans: Vec<Span>, needs_quotes: bool) -> Vec<Finding> {
+        let mut findings = Vec::new();
         for mut span in spans {
             let value = view.text().cut(span.range.start, span.range.end).to_vec();
             if let Some(kind) = self.known.kind(&value) {
@@ -222,14 +360,14 @@ impl Engine {
                 continue;
             }
             let pieces = view.pieces(&span.range);
-            found.push(Finding {
+            findings.push(Finding {
                 span,
                 value,
                 pieces,
-                needs_quotes,
+                quote: if needs_quotes { b"\"" } else { b"" },
             });
         }
-        found
+        findings
     }
 
     pub(crate) fn learn(&self, block: &Block, layout: Layout, collector: &mut Collector) {
@@ -251,10 +389,12 @@ impl Engine {
     ) {
         let keeps_length = self.masker.mode() == Mode::SameLength;
         let mut done = core.start;
-        for (piece, mask) in findings
-            .iter()
+        let masks = findings.iter();
+        let mut masks: Vec<_> = masks
             .flat_map(|finding| self.masks(record, finding))
-        {
+            .collect();
+        masks.sort_by_key(|(piece, _)| piece.start);
+        for (piece, mask) in masks {
             let (start, end) = (piece.start.max(done), piece.end.min(core.end));
             if start >= end {
                 continue;
@@ -274,6 +414,10 @@ impl Engine {
         self.known.len()
     }
 
+    pub(crate) fn knows(&self, value: &[u8]) -> bool {
+        self.known.kind(value).is_some()
+    }
+
     pub(crate) fn is_dictionary_full(&self) -> bool {
         self.known.is_full()
     }
@@ -281,37 +425,42 @@ impl Engine {
     /// Returns a mask for every piece; a label takes the place of the first one, the others
     /// disappear.
     fn masks(&self, record: &[u8], finding: &Finding) -> Vec<(Range<usize>, Vec<u8>)> {
-        let Span {
-            kind,
-            is_unlabelled,
-            ..
-        } = finding.span;
-        let mut offset = 0;
+        let secret = Secret {
+            kind: finding.span.kind,
+            value: &finding.value,
+            is_unlabelled: finding.span.is_unlabelled,
+        };
+        let first = match self.masker.mode() {
+            Mode::SameLength => return self.masks_of_same_length(record, finding, &secret),
+            Mode::Redact | Mode::Label => {
+                let mask = self.masker.mask(&secret);
+                [finding.quote, mask.as_slice(), finding.quote].concat()
+            }
+        };
+        let masks = iter::once(first).chain(iter::repeat(Vec::new()));
+        finding.pieces.iter().cloned().zip(masks).collect()
+    }
+
+    /// Masks the pieces together: an escape may be cut between them.
+    fn masks_of_same_length(
+        &self,
+        record: &[u8],
+        finding: &Finding,
+        secret: &Secret<'_>,
+    ) -> Vec<(Range<usize>, Vec<u8>)> {
+        let pieces = finding.pieces.iter();
+        let raw: Vec<&[u8]> = pieces
+            .map(|piece| record.cut(piece.start, piece.end))
+            .collect();
+        let mut mask = self.masker.same_length(secret, &raw.concat());
+        if !finding.quote.is_empty() {
+            mask = keep_number(mask);
+        }
         let mut masks = Vec::with_capacity(finding.pieces.len());
         for piece in &finding.pieces {
-            let raw = record.cut(piece.start, piece.end);
-            let mask = match (self.masker.mode(), offset) {
-                (Mode::SameLength, _) => {
-                    let mask = self.masker.same_length(kind, &finding.value, raw, offset);
-                    if finding.needs_quotes {
-                        keep_number(mask)
-                    } else {
-                        mask
-                    }
-                }
-                (_, 0) if finding.needs_quotes => [
-                    b"\"",
-                    self.masker
-                        .mask(kind, &finding.value, is_unlabelled)
-                        .as_slice(),
-                    b"\"",
-                ]
-                .concat(),
-                (_, 0) => self.masker.mask(kind, &finding.value, is_unlabelled),
-                _ => Vec::new(),
-            };
-            offset += raw.len();
+            let rest = mask.split_off(piece.len().min(mask.len()));
             masks.push((piece.clone(), mask));
+            mask = rest;
         }
         masks
     }
@@ -390,7 +539,10 @@ impl Engine {
         }
         match Entry::read(part.record, layout) {
             Some(entry) => self.filter.accepts(&entry),
-            None => layout.format != Format::Plain && part.continues_a_record(),
+            None => part
+                .beginning_of_cut_record
+                .and_then(|beginning| Entry::read(beginning, layout))
+                .is_some_and(|entry| self.filter.accepts(&entry)),
         }
     }
 
@@ -412,12 +564,9 @@ impl Engine {
     }
 }
 
-fn is_not_logger(name: &&[u8]) -> bool {
-    *name != b"name"
-}
-
 #[cfg(test)]
 mod tests {
+    use crate::detect::CustomRule;
     use clap::{Args, Command, FromArgMatches};
 
     use super::*;
@@ -441,7 +590,349 @@ mod tests {
             },
             value: Vec::new(),
             pieces: vec![piece],
-            needs_quotes: false,
+            quote: b"",
+        }
+    }
+
+    fn redacted(record: &str, layout: Layout) -> String {
+        let engine = engine();
+        let bytes = record.as_bytes();
+        let mut output = Vec::new();
+        let findings = engine.find(bytes, layout);
+        engine.write(bytes, &findings, &(0..bytes.len()), &mut output);
+        String::from_utf8(output).unwrap()
+    }
+
+    const JSON: Layout = Layout {
+        format: Format::Json,
+        prefix: Prefix::None,
+    };
+
+    fn assert_redacted(record: &str, expected: &str) {
+        let masked = redacted(record, JSON);
+        assert_eq!(masked, expected);
+        assert!(serde_json::from_str::<serde_json::Value>(&masked).is_ok());
+    }
+
+    #[test]
+    fn a_name_inside_a_contact_is_hidden_beside_another_secret() {
+        assert_redacted(
+            r#"{"email": {"name": "Olena K", "birthday": "1990-05-06"}}"#,
+            r#"{"email": {"name": "[NAME]", "birthday": "[IDENTITY]"}}"#,
+        );
+        assert_redacted(
+            r#"{"phone": {"pin": "4821", "name": "Olena K"}}"#,
+            r#"{"phone": {"pin": "[PASSWORD]", "name": "[NAME]"}}"#,
+        );
+        let without_contact = r#"{"product": {"name": "Olena K", "x": "1990-05-06"}}"#;
+        assert_redacted(without_contact, without_contact);
+    }
+
+    #[test]
+    fn fields_inside_credentials_keep_their_kinds() {
+        assert_redacted(
+            r#"{"credential": {"login": "olena", "email": "a@acme.example", "type": "key", "x": 1}}"#,
+            r#"{"credential": {"login": "[LOGIN]", "email": "[EMAIL]", "type": "[PASSWORD]", "x": "[PASSWORD]"}}"#,
+        );
+    }
+
+    #[test]
+    fn everything_inside_credentials_is_hidden_in_json() {
+        assert_redacted(
+            r#"{"credential": {"type": "totp", "token": 12345, "vat": "ab", "tokens": [48213377]}}"#,
+            r#"{"credential": {"type": "[PASSWORD]", "token": "[PASSWORD]", "vat": "[PASSWORD]", "tokens": ["[PASSWORD]"]}}"#,
+        );
+        assert_redacted(
+            r#"{"vat": {"credentials": "hunter"}, "tokens": {"credentials": 482133}}"#,
+            r#"{"vat": {"credentials": "[PASSWORD]"}, "tokens": {"credentials": "[PASSWORD]"}}"#,
+        );
+        assert_redacted(
+            r#"{"pins": {"bob": 4821, "eve": 3}, "passwords": 12000}"#,
+            r#"{"pins": {"bob": "[PASSWORD]", "eve": 3}, "passwords": 12000}"#,
+        );
+    }
+
+    #[test]
+    fn ordinary_words_of_credentials_are_not_remembered() {
+        let layout = JSON;
+        let mut engine = Settings::default()
+            .engine(Mode::Redact, &Key::random().unwrap())
+            .unwrap();
+        let text = "{\"credentials\": [\"webauthn_key\", \"S3cret-Val9\"]}\n\
+            {\"message\": \"webauthn_key S3cret-Val9\"}\n";
+        let block = Block {
+            data: text.as_bytes().to_vec(),
+            core: 0..text.len(),
+            offset: 0,
+            beginning_of_cut_record: None,
+        };
+        let masked = String::from_utf8(engine.clean_and_learn(&block, layout)).unwrap();
+        assert_eq!(
+            masked,
+            "{\"credentials\": [\"[PASSWORD]\", \"[PASSWORD]\"]}\n\
+            {\"message\": \"webauthn_key [PASSWORD]\"}\n"
+        );
+    }
+
+    #[test]
+    fn codes_in_a_json_list_are_not_counts() {
+        assert_redacted(
+            r#"{"passwords": ["a1b2", 4821, 7], "pins": "4821", "x": {"passwords": 12000}}"#,
+            r#"{"passwords": ["[PASSWORD]", "[PASSWORD]", 7], "pins": "[PASSWORD]", "x": {"passwords": 12000}}"#,
+        );
+    }
+
+    #[test]
+    fn a_person_is_hidden_in_all_fields_of_a_json_record() {
+        assert_redacted(
+            r#"{"name": "odoo.x", "partner": {"display_name": "Anna", "phone": "0671234567"}, "city": "Lviv"}"#,
+            r#"{"name": "odoo.x", "partner": {"display_name": "[NAME]", "phone": "[PHONE]"}, "city": "[ADDRESS]"}"#,
+        );
+        let without_contact =
+            r#"{"name": "odoo.x", "partner": {"display_name": "Anna"}, "city": "Lviv"}"#;
+        assert_redacted(without_contact, without_contact);
+    }
+
+    #[test]
+    fn numbers_of_a_json_record_are_examined() {
+        assert_redacted(
+            r#"{"created": 1766419502.4111, "x": 4111111111111111, "y": [5555555555554444], "z": 20}"#,
+            r#"{"created": 1766419502.4111, "x": "[CARD]", "y": ["[CARD]"], "z": 20}"#,
+        );
+    }
+
+    #[test]
+    fn names_of_json_fields_are_examined() {
+        assert_redacted(
+            r#"{"anna@acme.example": 1, "users": {"10.1.2.3": {"x-y": "email=bob@acme.example"}}}"#,
+            r#"{"[EMAIL]": 1, "users": {"[IP]": {"x-y": "email=[EMAIL]"}}}"#,
+        );
+    }
+
+    #[test]
+    fn known_values_are_hidden_in_names_and_numbers_of_json() {
+        let mut engine = engine();
+        let mut collector = Collector::default();
+        collector.add(b"20260987", Kind::Token);
+        engine.set_known(collector);
+        let record = br#"{"a": 20260987, "b": 202609870, "x 20260987": true}"#;
+        let mut output = Vec::new();
+        let findings = engine.find(record, JSON);
+        engine.write(record, &findings, &(0..record.len()), &mut output);
+        let expected = r#"{"a": "[TOKEN]", "b": "[TOKEN]", "x [TOKEN]": true}"#;
+        assert_eq!(String::from_utf8(output).unwrap(), expected);
+    }
+
+    fn cleaned_with(settings: Settings, record: &str, layout: Layout) -> String {
+        let engine = settings.engine(Mode::Redact, &Key::random().unwrap());
+        let engine = engine.unwrap();
+        let bytes = record.as_bytes();
+        let mut output = Vec::new();
+        let findings = engine.find(bytes, layout);
+        engine.write(bytes, &findings, &(0..bytes.len()), &mut output);
+        String::from_utf8(output).unwrap()
+    }
+
+    fn with_known_values(record: &str, layout: Layout) -> String {
+        let settings = Settings {
+            known_values: vec![b"acme".to_vec(), b"acme_prod".to_vec()],
+            ..Settings::default()
+        };
+        cleaned_with(settings, record, layout)
+    }
+
+    #[test]
+    fn known_values_are_hidden_in_the_header() {
+        let record = |database: &str, addon: &str| {
+            format!("2026-12-22 16:05:02,100 27 INFO {database} odoo.{addon}.x: started\n")
+        };
+        let text = Layout {
+            format: Format::Text,
+            prefix: Prefix::None,
+        };
+        let masked = with_known_values(&record("acme_prod", "acme"), text);
+        assert_eq!(masked, record("[CUSTOM]", "[CUSTOM]"));
+        assert_eq!(
+            with_known_values(&record("shop", "sale"), text),
+            record("shop", "sale")
+        );
+    }
+
+    #[test]
+    fn known_values_are_hidden_in_the_name_of_a_container() {
+        let record = |name: &str| {
+            let line = |text: &str| format!("{name}-odoo-1  | {text}\n");
+            line("2026-12-22 16:05:02,100 27 INFO db x: (b'cookie', b'a=YGWLnrNIVkj1'")
+                + &line("  b'qTy6Yj4taA')")
+        };
+        let layout = Layout {
+            format: Format::Text,
+            prefix: Prefix::Compose,
+        };
+        let expected = record("[CUSTOM]")
+            .replace("YGWLnrNIVkj1", "[TOKEN]")
+            .replace("qTy6Yj4taA", "");
+        assert_eq!(with_known_values(&record("acme"), layout), expected);
+        assert_eq!(Layout::detect(expected.as_bytes()), layout);
+    }
+
+    #[test]
+    fn own_patterns_keep_the_header_readable() {
+        let clean = |pattern: &str, record: &str, prefix: Prefix| {
+            let layout = Layout {
+                format: Format::Text,
+                prefix,
+            };
+            let mut settings = Settings::default();
+            let kind = settings.names.add("customer").unwrap();
+            let pattern = regex::bytes::Regex::new(pattern).unwrap();
+            settings.rules = vec![CustomRule::Pattern(pattern, kind)];
+            let masked = cleaned_with(settings, record, layout);
+            assert_eq!(Layout::detect(masked.as_bytes()), layout, "{masked}");
+            masked
+        };
+        let header = "2026-12-22 16:05:02,100 27 INFO acme_prod acme.sale: contract 654321\n";
+        assert_eq!(
+            clean(r"acme\S*", header, Prefix::None),
+            "2026-12-22 16:05:02,100 27 INFO [CUSTOMER] [CUSTOMER]: contract 654321\n"
+        );
+        let journal = |host: &str, unit: &str| {
+            format!("2026-12-22T16:05:02.123456+02:00 {host} {unit}[27]: ")
+        };
+        let masked = clean(
+            r"\d{6}|web\S*|acme\S*",
+            &(journal("web01", "acme") + header),
+            Prefix::Journal,
+        );
+        assert!(
+            masked.starts_with(&journal("[CUSTOMER]", "[CUSTOMER]")),
+            "{masked}"
+        );
+        assert!(masked.ends_with("contract [CUSTOMER]\n"));
+        let compose = "shop-1  | 2026-12-22T16:05:02.123456789Z ";
+        let masked = clean(r"\d{6}", &(compose.to_owned() + header), Prefix::Compose);
+        assert!(masked.starts_with(compose), "{masked}");
+    }
+
+    #[test]
+    fn docker_may_cut_a_record_anywhere() {
+        let record = "{\"created\": 1.5, \"levelname\": \"INFO\", \"message\": \"some text\", \
+            \"extra\": {\"display_name\": \"\\u0410\\u043d\\t\\\"x\", \"phone\": \"0671234567\"}}\n";
+        let line = |text: &str| {
+            let text = serde_json::to_string(text).unwrap();
+            format!(
+                "{{\"log\":{text},\"stream\":\"stderr\",\"time\":\"2026-12-22T16:05:02.1Z\"}}\n"
+            )
+        };
+        let layout = Layout {
+            format: Format::Json,
+            prefix: Prefix::DockerJson,
+        };
+        let first_cut = record.find("extra").unwrap();
+        for mode in [Mode::Redact, Mode::SameLength] {
+            let engine = Settings::default()
+                .engine(mode, &Key::random().unwrap())
+                .unwrap();
+            for cut in first_cut..record.len() - 1 {
+                let lines = line(&record[..cut]) + &line(&record[cut..]);
+                let findings = engine.find(lines.as_bytes(), layout);
+                let mut output = Vec::new();
+                engine.write(lines.as_bytes(), &findings, &(0..lines.len()), &mut output);
+                let output = String::from_utf8(output).unwrap();
+                let texts = output.lines().map(|line| {
+                    let line: serde_json::Value = serde_json::from_str(line).unwrap();
+                    line["log"].as_str().unwrap().to_owned()
+                });
+                let joined: String = texts.collect();
+                let inner: serde_json::Value = serde_json::from_str(&joined).unwrap();
+                assert_ne!(inner["extra"]["phone"], "0671234567", "{cut}: {output}");
+                assert_ne!(
+                    inner["extra"]["display_name"], "\u{410}\u{43d}\t\"x",
+                    "{cut}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn json_inside_docker_json_stays_valid() {
+        let wrap = |record: &str| {
+            let text = serde_json::to_string(record).unwrap();
+            let end = r#","stream":"stderr","time":"2026-12-22T16:05:02.1Z"}"#;
+            format!("{{\"log\":{text}{end}\n")
+        };
+        let record = "{\"created\": 1.5, \"levelname\": \"INFO\", \"password\": 20261234, \
+            \"partner\": {\"display_name\": \"\\u0410\\u043d\\t\\\"x\", \"phone\": \"0671234567\"}, \
+            \"db_secret\": \"Ab1\\nCd2\\u0410x\"}\n";
+        let layout = Layout {
+            format: Format::Json,
+            prefix: Prefix::DockerJson,
+        };
+        for mode in [Mode::Redact, Mode::Label, Mode::SameLength] {
+            let line = wrap(record);
+            let engine = Settings::default()
+                .engine(mode, &Key::random().unwrap())
+                .unwrap();
+            let findings = engine.find(line.as_bytes(), layout);
+            let mut output = Vec::new();
+            engine.write(line.as_bytes(), &findings, &(0..line.len()), &mut output);
+            let outer: serde_json::Value = serde_json::from_slice(&output).unwrap();
+            let inner: serde_json::Value =
+                serde_json::from_str(outer["log"].as_str().unwrap()).unwrap();
+            assert_ne!(inner["password"], 20_261_234, "{inner}");
+            assert_ne!(inner["partner"]["display_name"], "\u{410}\u{43d}\t\"x");
+            assert_ne!(inner["db_secret"], "Ab1\nCd2\u{410}x");
+        }
+    }
+
+    #[test]
+    fn known_values_are_hidden_in_all_names_of_json() {
+        let masked = with_known_values(r#"{"totals": {"acme": 1}}"#, JSON);
+        assert_eq!(masked, r#"{"totals": {"[CUSTOM]": 1}}"#);
+    }
+
+    #[test]
+    fn a_narrow_field_does_not_open_a_secret() {
+        let layout = JSON;
+        for name in [
+            "email",
+            "city",
+            "code",
+            "session_id",
+            "phone",
+            "address",
+            "card_number",
+            "iban",
+            "display_name",
+            "name",
+            "cookie",
+            "login",
+        ] {
+            let record = |value: &str| format!(r#"{{"password": {{"{name}": "{value}"}}}}"#);
+            assert_eq!(redacted(&record("hunter2"), layout), record("[PASSWORD]"));
+        }
+        let record = |value: &str| format!(r#"{{"token": ["display_name", "{value}"]}}"#);
+        let masked = redacted(&record("Zx81mKq20vTr"), layout);
+        assert!(!masked.contains("Zx81"), "{masked}");
+    }
+
+    #[test]
+    fn secrets_in_lines_cut_by_kubernetes_are_masked() {
+        let line = |mark: &str, text: &str| format!("2026-12-22T16:05:02Z stdout {mark} {text}\n");
+        for (format, start, end) in [
+            (Format::Text, "2026-12-22 16:26:04,108 34 INFO db a.b: ", ""),
+            (Format::Json, "{\"message\": \"", "\"}"),
+        ] {
+            let layout = Layout {
+                format,
+                prefix: Prefix::Time,
+            };
+            let record = |first: &str, rest: &str| {
+                let first = line("P", &format!("{start}password={first}"));
+                first + &line("F", &format!("{rest}{end}"))
+            };
+            let masked = redacted(&record("hunt", "er2longsecret"), layout);
+            assert_eq!(masked, record("[PASSWORD]", ""));
         }
     }
 
@@ -456,13 +947,22 @@ mod tests {
         };
         for record in [deep, broken] {
             let bytes = record.as_bytes();
-            assert_eq!(json::values(bytes, |_| false), None);
+            assert_eq!(json::contents(bytes, |_| None), None);
             let engine = engine();
             let mut output = Vec::new();
             let findings = engine.find(bytes, layout);
             engine.write(bytes, &findings, &(0..bytes.len()), &mut output);
             let expected = record.replace("hunter2", "[PASSWORD]");
             assert_eq!(String::from_utf8(output).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn masked_numbers_stay_numbers() {
+        for mask in ["9s6", "8.8o+18", "-03", "0123", "0.5", "***", "4-2"] {
+            let number = keep_number(mask.as_bytes().to_vec());
+            assert_eq!(number.len(), mask.len());
+            assert!(serde_json::from_slice::<serde_json::Number>(&number).is_ok());
         }
     }
 
@@ -479,6 +979,10 @@ mod tests {
     }
 
     fn chosen_errors(text: &str, core: Range<usize>) -> String {
+        chosen_errors_of(text, core, None)
+    }
+
+    fn chosen_errors_of(text: &str, core: Range<usize>, beginning: Option<Vec<u8>>) -> String {
         let command = FilterOptions::augment_args(Command::new("olc"));
         let arguments = command.get_matches_from(["olc", "--level", "error"]);
         let options = FilterOptions::from_arg_matches(&arguments).unwrap();
@@ -488,6 +992,7 @@ mod tests {
             data: text.as_bytes().to_vec(),
             core,
             offset: 0,
+            beginning_of_cut_record: beginning,
         };
         let layout = Layout {
             format: Format::Text,
@@ -497,9 +1002,13 @@ mod tests {
     }
 
     #[test]
-    fn the_rest_of_a_long_record_is_not_lost() {
-        let text = "beginning\nrest\n";
-        assert_eq!(chosen_errors(text, 10..text.len()), "rest\n");
+    fn the_rest_of_a_record_is_chosen_by_its_beginning() {
+        let text = "middle\nrest\n";
+        for (level, expected) in [("ERROR", "rest\n"), ("INFO", "")] {
+            let beginning = format!("2026-12-22 16:05:02,100 27 {level} db odoo.x: Failed\n");
+            let chosen = chosen_errors_of(text, 7..text.len(), Some(beginning.into_bytes()));
+            assert_eq!(chosen, expected);
+        }
     }
 
     #[test]

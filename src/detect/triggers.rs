@@ -34,13 +34,21 @@ pub(super) enum Place {
     SqlInsert,
     SqlBatch,
     Base64Body,
+    Curl,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SecretPrefix {
     Jwt,
     AuthScheme,
-    Service { least_rest: u8 },
+    Service {
+        least_rest: u8,
+    },
+    /// Has letters and digits without signs after a short beginning in the exact case.
+    Random {
+        beginning: &'static [u8],
+        least_run: u8,
+    },
     Hash,
     PrivateKey,
 }
@@ -49,7 +57,14 @@ const fn service(least_rest: u8) -> SecretPrefix {
     SecretPrefix::Service { least_rest }
 }
 
-const PLACES: [(&str, Place); 37] = [
+const fn random(beginning: &'static [u8], least_run: u8) -> SecretPrefix {
+    SecretPrefix::Random {
+        beginning,
+        least_run,
+    }
+}
+
+const PLACES: [(&str, Place); 38] = [
     ("change_password(", Place::PasswordArguments),
     ("set_password(", Place::PasswordArguments),
     ("check_identity(", Place::PasswordArguments),
@@ -87,9 +102,10 @@ const PLACES: [(&str, Place); 37] = [
     ("insert into ", Place::SqlInsert),
     ("(values (", Place::SqlBatch),
     ("transfer-encoding: base64", Place::Base64Body),
+    ("curl", Place::Curl),
 ];
 
-const PREFIXES: [(&str, SecretPrefix); 34] = [
+const PREFIXES: [(&str, SecretPrefix); 55] = [
     ("eyj", SecretPrefix::Jwt),
     ("bearer ", SecretPrefix::AuthScheme),
     ("basic ", SecretPrefix::AuthScheme),
@@ -124,6 +140,27 @@ const PREFIXES: [(&str, SecretPrefix); 34] = [
     ("4/0a", service(16)),
     ("1//0", service(24)),
     ("sg.", service(32)),
+    ("sk-", random(b"sk-", 20)),
+    ("ghu_", service(30)),
+    ("ghr_", service(30)),
+    ("glptt-", service(16)),
+    ("glrt-", service(16)),
+    ("gldt-", service(16)),
+    ("npm_", random(b"npm_", 30)),
+    ("pypi-", service(60)),
+    ("hf_", random(b"hf_", 30)),
+    ("gocspx-", service(20)),
+    ("shpca_", service(16)),
+    ("shppa_", service(16)),
+    ("dop_v1_", service(30)),
+    ("doo_v1_", service(30)),
+    ("dor_v1_", service(30)),
+    ("dckr_pat_", service(20)),
+    ("sq0atp-", service(20)),
+    ("sq0csp-", service(20)),
+    ("xoxa-", service(16)),
+    ("xoxr-", service(16)),
+    ("eaa", random(b"EAA", 60)),
 ];
 
 pub(super) struct Triggers {

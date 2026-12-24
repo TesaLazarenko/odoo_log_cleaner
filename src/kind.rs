@@ -7,6 +7,7 @@ pub(crate) enum Kind {
     Token,
     Session,
     Iban,
+    Identity,
     Email,
     Phone,
     Login,
@@ -16,12 +17,13 @@ pub(crate) enum Kind {
     Custom { index: u8 },
 }
 
-const BUILTIN: [(Kind, &str); 11] = [
+const BUILTIN: [(Kind, &str); 12] = [
     (Kind::Password, "password"),
     (Kind::Card, "card"),
     (Kind::Token, "token"),
     (Kind::Session, "session"),
     (Kind::Iban, "iban"),
+    (Kind::Identity, "identity"),
     (Kind::Email, "email"),
     (Kind::Phone, "phone"),
     (Kind::Login, "login"),
@@ -68,7 +70,8 @@ impl KindNames {
             return Some(kind);
         }
         let valid = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_';
-        if name.len() < 2 || !name.bytes().all(valid) {
+        let starts_with_letter = name.starts_with(|first: char| first.is_ascii_lowercase());
+        if name.len() < 2 || !starts_with_letter || !name.bytes().all(valid) {
             return None;
         }
         let index = u8::try_from(self.custom.len()).ok()?;
@@ -110,6 +113,7 @@ mod tests {
         assert_eq!(names.name(customer), "customer");
         assert_eq!(names.add("email"), Some(Kind::Email));
         assert_eq!(names.add("Bad name"), None);
+        assert_eq!(names.add("2fa"), None);
         assert_eq!(names.name(Kind::KNOWN_VALUE), "custom");
     }
 

@@ -7,9 +7,10 @@ use serde_json::Value;
 
 use crate::access::Request;
 use crate::bytes::Bytes;
+use crate::json;
 use crate::record::{Format, Header, Layout};
 use crate::time::stamp_of_seconds;
-use crate::view::without_prefixes;
+use crate::view::{without_json_escapes, without_prefixes};
 
 pub(crate) struct Entry<'a> {
     pub(crate) stamp: Cow<'a, str>,
@@ -22,9 +23,10 @@ pub(crate) struct Entry<'a> {
 
 impl<'a> Entry<'a> {
     pub(crate) fn read(record: &'a [u8], layout: Layout) -> Option<Self> {
+        let lines = layout.prefix.lines_of(record);
         let record = record.tail(layout.prefix.length(record));
         if layout.format == Format::Json {
-            return Self::read_json(&without_prefixes(record, layout.prefix));
+            return Self::read_json(&without_prefixes(record, lines));
         }
         let header = Header::parse(record)?;
         Some(Self {
@@ -33,12 +35,14 @@ impl<'a> Entry<'a> {
             level: String::from_utf8_lossy(header.level),
             database: String::from_utf8_lossy(header.database),
             logger: String::from_utf8_lossy(header.logger),
-            message: without_prefixes(record.tail(header.message_start), layout.prefix),
+            message: without_prefixes(record.tail(header.message_start), lines),
         })
     }
 
     fn read_json(record: &[u8]) -> Option<Self> {
-        let value = serde_json::from_slice::<Value>(record).ok()?;
+        let value = serde_json::from_slice::<Value>(record)
+            .ok()
+            .or_else(|| damaged_fields(record))?;
         let text = |name: &str| match value.get(name) {
             Some(Value::String(text)) => text.clone(),
             Some(Value::Number(number)) => number.to_string(),
@@ -73,6 +77,26 @@ impl<'a> Entry<'a> {
         }
         Request::parse(&self.message)
     }
+}
+
+/// Reads the fields of a record with `NaN` or broken UTF-8, except the nested ones.
+fn damaged_fields(record: &[u8]) -> Option<Value> {
+    let values = json::contents(record, |_| None)?.values;
+    let decoded = |raw: &[u8]| String::from_utf8_lossy(&without_json_escapes(raw)).into_owned();
+    let fields = values.iter().filter(|value| value.is_top_level);
+    let fields = fields.map(|value| {
+        let raw = record.cut(value.content.start, value.content.end);
+        let content = if value.is_quoted {
+            Value::String(decoded(raw))
+        } else {
+            serde_json::from_slice(raw).unwrap_or(Value::Null)
+        };
+        (
+            decoded(record.cut(value.name.start, value.name.end)),
+            content,
+        )
+    });
+    Some(Value::Object(fields.collect()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,6 +195,26 @@ mod tests {
         let layout = Layout::detect(&record.map(|byte| if byte == b'\n' { b' ' } else { byte }));
         let entry = Entry::read(record, layout).unwrap();
         assert_eq!(entry.message.as_ref(), b"Failed\nTraceback\nKeyError");
+    }
+
+    #[test]
+    fn damaged_json_records_have_their_fields() {
+        let layout = Layout {
+            format: Format::Json,
+            prefix: crate::prefix::Prefix::None,
+        };
+        for damage in [&b"NaN"[..], b"\"\xff\""] {
+            let record = [
+                &br#"{"created": 1797955502.1, "levelname": "ERROR", "process": 27, "exc_text": null,
+                "extra": {"message": "no"}, "message": "a\n%40", "rate": "#[..],
+                damage,
+                b"}",
+            ]
+            .concat();
+            let entry = Entry::read(&record, layout).unwrap();
+            assert_eq!((&*entry.level, &*entry.pid), ("ERROR", "27"));
+            assert_eq!(entry.message.as_ref(), b"a\n%40");
+        }
     }
 
     #[test]

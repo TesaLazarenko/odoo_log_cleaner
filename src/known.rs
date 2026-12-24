@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use crate::bytes::{Bytes, is_word, starts_word};
+use crate::bytes::{Bytes, has_shape, is_word, starts_word};
 use crate::detect::{Method, Rule, Span, classify};
 use crate::kind::Kind;
 
@@ -25,10 +25,10 @@ impl Collector {
     }
 
     pub(crate) fn merge(&mut self, other: Self) {
-        self.is_full |= other.is_full;
         for (value, kind) in other.values {
             self.insert(value, kind);
         }
+        self.is_full |= other.is_full;
     }
 
     fn insert(&mut self, value: Box<[u8]>, kind: Kind) -> bool {
@@ -59,8 +59,24 @@ fn is_searchable(value: &[u8], kind: Kind) -> bool {
     match kind {
         Kind::Password | Kind::Token => !is_field_name(),
         Kind::Login | Kind::Name | Kind::Address => !is_plain_word,
+        Kind::Identity => !is_date(value),
         _ => true,
     }
+}
+
+/// Tells a birthday, which may be the date of an ordinary event, from a number of a document.
+fn is_date(value: &[u8]) -> bool {
+    const SHAPES: [&[u8]; 6] = [
+        b"0000-00-00",
+        b"0000/00/00",
+        b"00.00.0000",
+        b"00/00/0000",
+        b"00-00-0000",
+        b"0000, 0",
+    ];
+    SHAPES
+        .iter()
+        .any(|shape| has_shape(value.cut(0, shape.len()), shape))
 }
 
 #[derive(Default)]
@@ -173,8 +189,10 @@ impl Known {
             .find_map(|&length| {
                 let end = at + length;
                 let kind = self.kind(text.cut(at, end)).filter(|_| end <= limit)?;
-                let needs_borders =
-                    matches!(kind, Kind::Login | Kind::Name | Kind::Address | Kind::Ip);
+                let needs_borders = matches!(
+                    kind,
+                    Kind::Login | Kind::Name | Kind::Address | Kind::Ip | Kind::Identity
+                );
                 let has_borders = starts_word(text, at) && !is_word(text.at(end));
                 (!needs_borders || has_borders).then_some((length, kind))
             })
@@ -265,6 +283,16 @@ mod tests {
                 1
             );
         }
+    }
+
+    #[test]
+    fn merging_a_full_collector_keeps_its_values() {
+        let mut full = Collector::default();
+        full.add(b"value-0000042", Kind::Token);
+        full.is_full = true;
+        let mut all = Collector::default();
+        all.merge(full);
+        assert_eq!((all.len(), all.is_full), (1, true));
     }
 
     #[test]

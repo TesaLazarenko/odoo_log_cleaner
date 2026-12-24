@@ -55,8 +55,20 @@ impl<'a> Report<'a> {
     }
 
     pub(super) fn survey(&mut self, source: &Source, threads: usize) -> Result<()> {
+        self.survey_chosen(source, threads, |_| true)
+    }
+
+    pub(super) fn survey_chosen(
+        &mut self,
+        source: &Source,
+        threads: usize,
+        is_wanted: impl Fn(&Finding) -> bool + Sync,
+    ) -> Result<()> {
         let engine = self.engine;
-        let work = |block: &Block| Ok(places(engine, source.layout, block, |_, _| true));
+        let work = |block: &Block| {
+            let is_wanted = |_, finding: &Finding| is_wanted(finding);
+            Ok(places(engine, source.layout, block, is_wanted))
+        };
         let mut line = 1 + skipped_lines(source, threads)?;
         for_blocks(source, threads, work, |found| {
             self.add(source, line, &found)?;

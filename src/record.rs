@@ -1,7 +1,8 @@
 //! Splitting a log into records and recognising the log format.
 
-use memchr::memchr;
-use memchr::memmem;
+use std::ops::Range;
+
+use memchr::{memchr, memmem};
 
 use crate::bytes::{Bytes, has_shape, is_blank, number};
 use crate::prefix::{PREFIX_LIMIT, Prefix, skip_colours};
@@ -29,6 +30,10 @@ impl Layout {
         format: Format::Plain,
         prefix: Prefix::None,
     };
+
+    pub(crate) fn has_split_json(self) -> bool {
+        self.format == Format::Json && self.prefix.may_split_lines()
+    }
 
     pub(crate) fn detect(sample: &[u8]) -> Self {
         let lines = || sample.split(|&byte| byte == b'\n').take(SAMPLE_LINES);
@@ -68,10 +73,18 @@ pub(crate) struct Header<'a> {
     pub(crate) level: &'a [u8],
     pub(crate) database: &'a [u8],
     pub(crate) logger: &'a [u8],
+    names_start: usize,
     pub(crate) message_start: usize,
 }
 
 impl<'a> Header<'a> {
+    /// Returns the places of the database and the logger.
+    pub(crate) fn names(&self) -> [Range<usize>; 2] {
+        let database = self.names_start..self.names_start + self.database.len();
+        let logger = database.end + 1;
+        [database, logger..logger + self.logger.len()]
+    }
+
     /// Parses `stamp pid LEVEL database logger: `, with or without terminal colours.
     pub(crate) fn parse(line: &'a [u8]) -> Option<Self> {
         if !is_stamp(line) {
@@ -86,10 +99,9 @@ impl<'a> Header<'a> {
             return None;
         }
         let (database, next) = word(line, after + 1)?;
-        let stop =
-            next + memmem::find(line.tail(next), b": ").or_else(|| last_colon(line, next))?;
-        let logger = line.cut(next, stop);
-        if logger.is_empty() || logger.iter().any(|&byte| is_blank(byte) || byte == b'\n') {
+        let logger_end = line.skip(next, |byte| !is_blank(byte) && byte != b'\n');
+        let logger = line.cut(next, logger_end).strip_suffix(b":")?;
+        if logger.is_empty() || line.at(logger_end) == b'\t' {
             return None;
         }
         Some(Self {
@@ -98,14 +110,10 @@ impl<'a> Header<'a> {
             level: line.cut(start, end),
             database,
             logger,
-            message_start: (stop + 2).min(line.len()),
+            names_start: after + 1,
+            message_start: logger_end + usize::from(line.at(logger_end) == b' '),
         })
     }
-}
-
-fn last_colon(line: &[u8], start: usize) -> Option<usize> {
-    let end = line.line_end(start);
-    (line.before(end) == b':').then(|| end - 1 - start)
 }
 
 fn word(line: &[u8], start: usize) -> Option<(&[u8], usize)> {
@@ -129,11 +137,21 @@ pub(crate) fn starts_record(line: &[u8], layout: Layout) -> bool {
     }
 }
 
+/// Tells whether the JSON record of the line that ends at `end` goes on in the next line.
+pub(crate) fn is_json_continued(data: &[u8], end: usize, layout: Layout) -> bool {
+    layout.has_split_json() && {
+        let line_break = end.saturating_sub(1);
+        let line = data.cut(data.line_start(line_break), line_break);
+        layout.prefix.is_partial(line)
+    }
+}
+
 pub(crate) fn next_record(data: &[u8], from: usize, layout: Layout) -> Option<usize> {
     let mut position = from;
     loop {
         position += memchr(b'\n', data.tail(position))? + 1;
-        if starts_record(data.tail(position), layout) {
+        if starts_record(data.tail(position), layout) && !is_json_continued(data, position, layout)
+        {
             return Some(position);
         }
     }
@@ -202,6 +220,49 @@ mod tests {
             .map(|item| item.1)
             .collect();
         assert_eq!(records, ["noise\n", one, two].map(str::as_bytes));
+    }
+
+    #[test]
+    fn a_header_with_an_empty_message_is_recognised() {
+        let start = "2026-12-22 16:26:04,108 34 INFO db a.b:";
+        for message in ["", "\nkey: value"] {
+            let line = format!("{start}{message}");
+            let header = Header::parse(line.as_bytes()).unwrap();
+            assert_eq!(header.logger, b"a.b");
+            assert_eq!(&line[header.message_start..], message);
+        }
+    }
+
+    #[test]
+    fn parts_of_a_json_line_are_one_record() {
+        let docker = |text: &str| {
+            format!(
+                "{{\"log\":\"{text}\",\"stream\":\"stderr\",\"time\":\"2026-12-22T16:05:02Z\"}}\n"
+            )
+        };
+        let time = |mark: &str, text: &str| format!("2026-12-22T16:05:02Z stderr {mark} {text}\n");
+        for (prefix, parts, whole) in [
+            (
+                Prefix::DockerJson,
+                [docker("{\\\"a"), docker("\\\": 1}\\n")].concat(),
+                docker("{}\\n"),
+            ),
+            (
+                Prefix::Time,
+                [time("P", "{\"a"), time("F", "\": 1}")].concat(),
+                time("F", "{}"),
+            ),
+        ] {
+            let layout = Layout {
+                format: Format::Json,
+                prefix,
+            };
+            let text = format!("{whole}{parts}{whole}");
+            let records: Vec<&[u8]> = Records::new(text.as_bytes(), layout)
+                .map(|item| item.1)
+                .collect();
+            assert_eq!(records, [&whole, &parts, &whole].map(String::as_bytes));
+        }
     }
 
     #[test]

@@ -138,6 +138,7 @@ pub(crate) struct Follower {
     file: File,
     tail: Tail,
     successors: VecDeque<Successor>,
+    pause: Duration,
 }
 
 impl Follower {
@@ -149,18 +150,15 @@ impl Follower {
             file,
             tail,
             successors: VecDeque::new(),
+            pause: PAUSE,
         })
     }
 
-    fn read(&mut self) -> io::Result<Option<Vec<u8>>> {
+    fn read(&self) -> io::Result<Vec<u8>> {
         let mut chunk = vec![0; CHUNK];
         let count = self.file.read_at(&mut chunk, self.tail.end)?;
-        if count == 0 {
-            return Ok(None);
-        }
         chunk.truncate(count);
-        self.tail.extend(&chunk);
-        Ok(Some(chunk))
+        Ok(chunk)
     }
 
     fn find_copy_made_before_truncation(&self) -> Option<File> {
@@ -228,13 +226,16 @@ impl Feed for Follower {
                     ready_at: Instant::now() + FAREWELL,
                 });
             }
-            if !self.tail.is_in(&self.file)
-                && let Some(event) = self.continue_after_truncation()?
-            {
-                return Ok(event);
-            }
             let chunk = self.read().map_err(Error::file("прочитати", &self.path))?;
-            if let Some(chunk) = chunk {
+            let is_from_the_same_text = self.tail.is_in(&self.file);
+            if !is_from_the_same_text {
+                match self.continue_after_truncation()? {
+                    Some(event) => return Ok(event),
+                    None => continue,
+                }
+            }
+            if !chunk.is_empty() {
+                self.tail.extend(&chunk);
                 return Ok(Event::Data(chunk));
             }
             let is_ready = |successor: &mut Successor| successor.ready_at <= Instant::now();
@@ -244,14 +245,18 @@ impl Feed for Follower {
             if start.elapsed() >= SILENCE {
                 return Ok(Event::Silence);
             }
-            thread::sleep(PAUSE);
+            thread::sleep(self.pause);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+
     use super::*;
+
+    const ROTATIONS: usize = 100;
 
     fn log_folder(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("olc-feed-{name}-{}", std::process::id()));
@@ -304,5 +309,55 @@ mod tests {
             Event::Data(b"new\n".to_vec()),
         ];
         assert_eq!(events, expected);
+    }
+
+    /// Every new log is longer than the one before, so an old offset is always inside it.
+    fn rotate_by_copying(path: &Path, is_read: &Receiver<()>) {
+        let mut log = File::options().append(true).open(path).unwrap();
+        for number in 1..=ROTATIONS {
+            fs::copy(path, path.with_extension(number.to_string())).unwrap();
+            log.set_len(0).unwrap();
+            log.write_all(&text_after_rotation(number)).unwrap();
+            is_read.recv().unwrap();
+        }
+    }
+
+    fn text_after_rotation(number: usize) -> Vec<u8> {
+        format!("{number}\n").repeat(20 * (number + 1)).into_bytes()
+    }
+
+    fn read_text(follower: &mut Follower, length: usize) -> Vec<u8> {
+        let mut text = Vec::new();
+        while text.len() < length {
+            if let Event::Data(chunk) = next_event(follower) {
+                text.extend(chunk);
+            }
+        }
+        text
+    }
+
+    #[test]
+    fn a_log_truncated_during_reading_is_read_from_the_beginning() {
+        let folder = log_folder("race");
+        let path = folder.join("odoo.log");
+        fs::write(&path, text_after_rotation(0)).unwrap();
+        let mut follower = Follower::new(&path, File::open(&path).unwrap(), 0).unwrap();
+        follower.pause = Duration::ZERO;
+        let first = next_event(&mut follower);
+        let (sender, is_read) = sync_channel(1);
+        let log = path.as_path();
+        let texts: Vec<Vec<u8>> = thread::scope(|scope| {
+            scope.spawn(move || rotate_by_copying(log, &is_read));
+            let mut texts = Vec::new();
+            for number in 1..=ROTATIONS {
+                texts.push(read_text(&mut follower, text_after_rotation(number).len()));
+                sender.send(()).unwrap();
+            }
+            texts
+        });
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(first, Event::Data(text_after_rotation(0)));
+        let expected: Vec<Vec<u8>> = (1..=ROTATIONS).map(text_after_rotation).collect();
+        assert_eq!(texts, expected);
     }
 }

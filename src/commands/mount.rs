@@ -97,7 +97,7 @@ fn pass_messages(mut messages: ChildStderr) -> Result<bool> {
         let count = match messages.read(&mut buffer) {
             Ok(count) => count,
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(Error::file("запустити", "olc".as_ref())(error)),
         };
         let text = buffer.cut(0, count);
         let end = memchr(READY, text);
@@ -118,11 +118,14 @@ fn serve(options: &Options) -> Result<()> {
     }
     let settings = options.rules.settings()?;
     let folder = path::absolute(&options.folder).map_err(Error::file("знайти", &options.folder))?;
-    prepare(&folder)?;
+    let is_folder_missing = is_missing(&folder)?;
     let sources = open(&options.files, &options.read, &Filter::default())?;
     let logs = logs(&sources)?;
     let key = key(options.key_file.as_deref())?;
     let mut engine = settings.engine(Mode::SameLength, &key)?;
+    if is_folder_missing {
+        fs::create_dir(&folder).map_err(Error::file("створити", &folder))?;
+    }
     let threads = options.read.threads();
     if options.two_pass {
         learn(&mut engine, &sources, threads)?;
@@ -164,7 +167,8 @@ fn leave_current_directory() -> io::Result<()> {
     env::set_current_dir("/")
 }
 
-fn prepare(folder: &Path) -> Result<()> {
+/// Refuses a folder that cannot be mounted; returns whether it must be created.
+fn is_missing(folder: &Path) -> Result<bool> {
     if mounted_type(folder)?.is_some() {
         let folder = folder.display();
         return Err(Error::Invalid(format!(
@@ -173,14 +177,12 @@ fn prepare(folder: &Path) -> Result<()> {
     }
     let has_files = fs::read_dir(folder).map(|mut entries| entries.next().is_some());
     match has_files {
-        Ok(false) => Ok(()),
+        Ok(false) => Ok(false),
         Ok(true) => {
             let folder = folder.display();
             Err(Error::Invalid(format!("папка {folder} не порожня")))
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            fs::create_dir(folder).map_err(Error::file("створити", folder))
-        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(true),
         Err(error) => Err(Error::file("відкрити", folder)(error)),
     }
 }

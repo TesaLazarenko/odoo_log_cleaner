@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use clap::Args;
 
 use super::report::{BlockPlaces, Report, Style, places};
-use super::{Outcome, for_blocks, learn, open};
+use super::{Outcome, for_blocks, learn, open, open_log};
 use crate::bytes::Bytes;
 use crate::cli::{ReadOptions, RuleOptions};
 use crate::engine::{Block, Engine, Finding};
@@ -61,35 +61,47 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<Outcome> 
             "із --against можна перевірити лише один лог".to_owned(),
         ));
     };
-    let original = Source::open(original)?;
+    let original = open_log(original, &options.read, &Filter::default())?;
     learn(&mut engine, std::slice::from_ref(&original), threads)?;
-    if seems_to_keep_offsets(&original, source)? {
+    let has_same_shape = seems_to_keep_offsets(&original, source)?;
+    if has_same_shape {
         let mut report = Report::new(&engine, style, output);
-        compare(&engine, (&original, source), threads, &mut report)?;
-        report.print()?;
-        return Ok(report.outcome());
+        let is_text_kept = compare(&engine, (&original, source), threads, &mut report)?;
+        if is_text_kept || matches!(report.outcome(), Outcome::SecretsFound) {
+            report.print()?;
+            return Ok(report.outcome());
+        }
     }
     let values = all_values(&engine, &original, threads)?;
     engine.set_known(values);
     let mut report = Report::new(&engine, style, output);
-    report.survey(source, threads)?;
+    if has_same_shape {
+        let is_from_original = |finding: &Finding| engine.knows(&finding.value);
+        report.survey_chosen(source, threads, is_from_original)?;
+    } else {
+        report.survey(source, threads)?;
+    }
     report.print()?;
     Ok(report.outcome())
 }
 
+/// Reports the secrets left at their places; returns whether the text around them is the same.
 fn compare(
     engine: &Engine,
     (original, cleaned): (&Source, &Source),
     threads: usize,
     report: &mut Report<'_>,
-) -> Result<()> {
+) -> Result<bool> {
     let work = |block: &Block| survivors(engine, original, cleaned, block);
     let mut line = 1;
+    let mut is_text_kept = true;
     for_blocks(original, threads, work, |found| {
-        report.add(cleaned, line, &found)?;
-        line += found.lines;
+        report.add(cleaned, line, &found.places)?;
+        line += found.places.lines;
+        is_text_kept &= found.is_text_kept;
         Ok(())
-    })
+    })?;
+    Ok(is_text_kept)
 }
 
 fn seems_to_keep_offsets(original: &Source, cleaned: &Source) -> Result<bool> {
@@ -105,20 +117,37 @@ fn seems_to_keep_offsets(original: &Source, cleaned: &Source) -> Result<bool> {
         .all(|(one, two)| (*one == b'\n') == (*two == b'\n')))
 }
 
+struct Survivors {
+    places: BlockPlaces,
+    is_text_kept: bool,
+}
+
 fn survivors(
     engine: &Engine,
     original: &Source,
     cleaned: &Source,
     block: &Block,
-) -> Result<BlockPlaces> {
+) -> Result<Survivors> {
     let copy = cleaned.read(block.offset, block.offset + block.data.len() as u64)?;
+    let is_same = |from: usize, to: usize| block.data.cut(from, to) == copy.cut(from, to);
+    let mut is_text_kept = true;
+    let mut compared = block.core.start;
     let is_kept = |start: usize, finding: &Finding| {
-        finding.pieces.iter().all(|piece| {
+        let mut is_secret_kept = true;
+        for piece in &finding.pieces {
             let (from, to) = (start + piece.start, start + piece.end);
-            block.data.cut(from, to) == copy.cut(from, to)
-        })
+            is_text_kept &= from <= compared || is_same(compared, from);
+            compared = compared.max(to);
+            is_secret_kept &= is_same(from, to);
+        }
+        is_secret_kept
     };
-    Ok(places(engine, original.layout, block, is_kept))
+    let places = places(engine, original.layout, block, is_kept);
+    is_text_kept &= compared >= block.core.end || is_same(compared, block.core.end);
+    Ok(Survivors {
+        places,
+        is_text_kept,
+    })
 }
 
 fn all_values(engine: &Engine, original: &Source, threads: usize) -> Result<Collector> {

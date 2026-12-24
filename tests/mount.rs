@@ -192,6 +192,16 @@ fn mount_refuses_a_folder_with_files() {
 }
 
 #[test]
+fn a_refused_mount_leaves_no_folder() {
+    if !has_fuse() {
+        return;
+    }
+    let folder = TestFolder::new("mount-missing-log");
+    folder.expect(2, &["mount", "missing.log", "view"]);
+    assert!(!Path::new(&folder.path_of("view")).exists());
+}
+
+#[test]
 fn mount_without_fuse_says_so() {
     if Path::new("/dev/fuse").exists() {
         return;

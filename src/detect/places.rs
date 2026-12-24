@@ -2,15 +2,18 @@
 
 use std::ops::Range;
 
-use memchr::{memchr_iter, memmem};
+use memchr::{memchr, memchr_iter, memmem};
 
 use super::fields::{login, value};
 use super::keys::{Field, classify};
+use super::runs::Run;
 use super::triggers::Place;
 use super::{Method, Page, Rule, Span, sql, values};
 use crate::bytes::{Bytes, is_base64, is_blank, is_quote, is_token};
 use crate::kind::Kind;
 use crate::mask::LOGGED_SESSION_LENGTH;
+
+const ITEM_LIMIT: usize = 1024;
 
 const fn rule(name: &'static str) -> Rule {
     Rule::new(Method::Place, name)
@@ -39,6 +42,7 @@ pub(super) fn run(page: &mut Page<'_>, place: Place, found: &Range<usize>) {
         Place::SqlInsert => sql::insert(page, end),
         Place::SqlBatch => sql::batch(page, found),
         Place::Base64Body => base64_body(page, end),
+        Place::Curl => curl(page, end),
     }
 }
 
@@ -51,9 +55,8 @@ fn arguments(text: &[u8], start: usize) -> Vec<(usize, Range<usize>)> {
             found.push((position, item.range()));
             next = item.after;
         } else {
-            next = text.skip(next, |byte| {
-                !matches!(byte, b',' | b')' | b'{' | b'[' | b'\n')
-            });
+            let rest = text.cut(next, next + ITEM_LIMIT);
+            next += rest.skip(0, |byte| !matches!(byte, b',' | b')' | b'{' | b'[' | b'\n'));
         }
         if text.at(next) != b',' {
             break;
@@ -98,7 +101,8 @@ fn parameter(page: &mut Page<'_>, start: usize) {
 
 pub(super) fn parameter_field(name: &[u8]) -> Option<Field> {
     let last = name.skip_back(name.len(), |byte| byte != b'.');
-    classify(name.tail(last)).filter(|field| matches!(field, Field::Password | Field::Token))
+    classify(name.tail(last))
+        .filter(|field| matches!(field, Field::Password | Field::Credentials | Field::Token))
 }
 
 fn smtp_auth(page: &mut Page<'_>, start: usize) {
@@ -172,7 +176,8 @@ fn session_file(page: &mut Page<'_>, start: usize) {
 }
 
 fn reset_email(page: &mut Page<'_>, start: usize) {
-    let end = page.text.skip(start, |byte| !matches!(byte, b'>' | b'\n'));
+    let rest = page.text.cut(start, start + ITEM_LIMIT);
+    let end = start + rest.skip(0, |byte| !matches!(byte, b'>' | b'\n'));
     if page.text.at(end) == b'>' {
         login(page, start..end, true);
     }
@@ -180,15 +185,17 @@ fn reset_email(page: &mut Page<'_>, start: usize) {
 
 /// `Password change for 'login' (#5) by 'login' (#5) from 10.0.0.1`.
 fn password_change(page: &mut Page<'_>, start: usize) {
-    let end = page
-        .text
-        .skip(start, |byte| !is_quote(byte) && byte != b'\n');
+    let rest = page.text.cut(start, start + ITEM_LIMIT);
+    let end = start + rest.skip(0, |byte| !is_quote(byte) && byte != b'\n');
     if page.text.tail(end).starts_with(b"' (#") {
         login(page, start..end, false);
     }
 }
 
 fn path_tokens(page: &mut Page<'_>, start: usize) {
+    if page.runs.covers(Run::PathTokens, start) {
+        return;
+    }
     let mut next = start;
     loop {
         let end = page.text.skip(next, is_token);
@@ -197,6 +204,7 @@ fn path_tokens(page: &mut Page<'_>, start: usize) {
             page.add(next..end, Kind::Token, rule("link-token"));
         }
         if page.text.at(end) != b'/' {
+            page.runs.remember(Run::PathTokens, start..end);
             break;
         }
         next = end + 1;
@@ -205,8 +213,12 @@ fn path_tokens(page: &mut Page<'_>, start: usize) {
 
 /// `/services/T000/B000/token`.
 fn slack_hook(page: &mut Page<'_>, start: usize) {
+    if page.runs.covers(Run::SlackPath, start) {
+        return;
+    }
     let text = page.text;
     let path = text.skip(start, |byte| is_token(byte) || byte == b'/');
+    page.runs.remember(Run::SlackPath, start..path);
     let token = text.skip_back(path, is_token);
     let slashes = memchr_iter(b'/', text.cut(start, token)).count();
     if slashes >= 2 && path - token >= 16 {
@@ -221,10 +233,94 @@ fn telegram_bot(page: &mut Page<'_>, start: usize) {
     }
 }
 
+/// Finds the logins of `curl -su login:password` and `['curl', '--user', 'login:password']`.
+fn curl(page: &mut Page<'_>, start: usize) {
+    if page.runs.covers(Run::Curl, start) {
+        return;
+    }
+    let text = page.text;
+    let end = command_end(text, start);
+    page.runs.remember(Run::Curl, start..end);
+    let command = text.cut(0, end);
+    let mut next = start;
+    while next < end {
+        let word = command.skip(next, is_border_of_argument);
+        let after = command.skip(word, |byte| !is_border_of_argument(byte));
+        if let Some(length) = user_option_length(command.cut(word, after)) {
+            let user = word + length;
+            let is_joined = user < after;
+            let user = if is_joined {
+                user
+            } else {
+                next_argument(command, after)
+            };
+            curl_user(page, user);
+        }
+        next = after.max(next + 1);
+    }
+}
+
+fn is_border_of_argument(byte: u8) -> bool {
+    byte.is_ascii_whitespace() || is_quote(byte) || matches!(byte, b',' | b'\\')
+}
+
+/// Returns the end of the command, which goes on after a backslash at the end of a line.
+fn command_end(text: &[u8], start: usize) -> usize {
+    let mut end = text.line_end(start);
+    while end < text.len() && text.before(end) == b'\\' {
+        end = text.line_end(end + 1);
+    }
+    end
+}
+
+/// Returns the length of `-u`, `-su` or `--user=` at the start of the argument.
+fn user_option_length(argument: &[u8]) -> Option<usize> {
+    const FLAGS: &[u8] = b"012346aBfgGiIjJklLMnNOpqRsSvVZ#:";
+    for name in [&b"--user"[..], b"--proxy-user"] {
+        match argument.strip_prefix(name) {
+            Some(b"") => return Some(name.len()),
+            Some([b'=', ..]) => return Some(name.len() + 1),
+            _ => {}
+        }
+    }
+    let end = argument.skip(1, |byte| FLAGS.contains(&byte));
+    let is_user = argument.at(0) == b'-' && matches!(argument.at(end), b'u' | b'U');
+    is_user.then_some(end + 1)
+}
+
+/// Returns the start of the value of an option: `-u 'x'`, `-u'x'` and `'-u', 'x'`.
+fn next_argument(command: &[u8], option_end: usize) -> usize {
+    let quote = command.skip(option_end, |byte| byte == b'\\');
+    let after = quote + 1;
+    let is_closed = is_quote(command.at(quote)) && is_border_of_argument(command.at(after));
+    let from = if is_closed { after } else { option_end };
+    let next = command.skip(from, |byte| byte.is_ascii_whitespace() || byte == b',');
+    if command.tail(next).starts_with(b"\\\n") {
+        return command.skip(next + 1, |byte| byte.is_ascii_whitespace());
+    }
+    next
+}
+
+fn curl_user(page: &mut Page<'_>, start: usize) {
+    let text = page.text;
+    let user = values::string(text, start).map_or_else(
+        || start..text.skip(start, |byte| byte > b' ' && !is_quote(byte)),
+        values::Quoted::range,
+    );
+    let Some(colon) = memchr(b':', page.slice(&user)) else {
+        return;
+    };
+    let colon = user.start + colon;
+    if colon + 1 < user.end && !text.tail(colon).starts_with(b"://") {
+        login(page, user.start..colon, false);
+        page.add(colon + 1..user.end, Kind::Password, rule("curl-user"));
+    }
+}
+
 /// Hides the body of a letter: it is unreadable anyway and may hold a link with a token.
 fn base64_body(page: &mut Page<'_>, start: usize) {
     let text = page.text;
-    let gaps: [&[u8]; 2] = [b"\\r\\n\\r\\n", b"\n\n"];
+    let gaps: [&[u8]; 3] = [b"\\r\\n\\r\\n", b"\r\n\r\n", b"\n\n"];
     let found = gaps.iter().filter_map(|gap| {
         memmem::find(text.cut(start, start + 1024), gap).map(|at| start + at + gap.len())
     });
@@ -247,7 +343,7 @@ fn base64_body(page: &mut Page<'_>, start: usize) {
         end = if is_escape {
             line + 4
         } else {
-            text.skip(line, |byte| byte == b'\n')
+            text.skip(line, |byte| matches!(byte, b'\r' | b'\n'))
         };
         if text.tail(end).starts_with(b"--") {
             break;

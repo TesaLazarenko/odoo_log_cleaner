@@ -3,10 +3,13 @@
 mod common;
 
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
+use std::os::unix::fs::{FileTypeExt, symlink};
 use std::process::{Command, Stdio};
 
 use common::{LOGS, TestFolder, read_sample, sample};
+use flate2::Compression;
+use flate2::write::GzEncoder;
 
 #[test]
 fn no_secret_survives_in_any_mode() {
@@ -134,6 +137,66 @@ fn check_sees_a_secret_left_at_its_place() {
 }
 
 #[test]
+fn check_sees_a_secret_moved_by_masks_of_other_lengths() {
+    let folder = TestFolder::new("moved");
+    let key = "k3yAb12Cd34Ef56Gh78";
+    let text = |first: &str, second: &str| {
+        format!("x password={first} api_key={key} password={second} end\n")
+    };
+    let original = text("abcdefgh", "abcdefghijkl");
+    let cleaned = text("[PASSWORD]", "[PASSWORD]");
+    assert_eq!(original.len(), cleaned.len());
+    folder.write("original.log", &original);
+    folder.write("cleaned.log", &cleaned);
+    folder.expect(1, &["check", "cleaned.log", "--against", "original.log"]);
+}
+
+#[test]
+fn the_given_format_is_used_for_the_original_too() {
+    let folder = TestFolder::new("format-of-original");
+    let record = "{\"levelname\": \"INFO\", \"password\": [{\"x\": 1}, \"Qw7secretD\"]}\n";
+    let text = "noise\n".repeat(1500) + record;
+    folder.write("original.log", &text);
+    folder.write("copy.log", &text);
+    let arguments = [
+        "check",
+        "--format",
+        "json",
+        "copy.log",
+        "--against",
+        "original.log",
+    ];
+    folder.expect(1, &arguments);
+}
+
+#[test]
+fn a_short_line_before_a_long_one_is_not_lost() {
+    let folder = TestFolder::new("short-before-long");
+    let text = format!("a\n{}\nlast line\n", "x ".repeat(1_500_000));
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(text.as_bytes()).unwrap();
+    fs::write(folder.path_of("a.gz"), encoder.finish().unwrap()).unwrap();
+    folder.expect(0, &["clean", "a.gz", "-o", "a.txt"]);
+    let is_whole = folder.read("a.txt") == text;
+    assert!(is_whole);
+}
+
+#[test]
+fn the_chosen_number_of_slowest_requests_is_shown() {
+    let folder = TestFolder::new("slowest");
+    let request = |number: usize| {
+        format!(
+            "2026-12-22 16:05:02,100 27 INFO db werkzeug: 10.0.0.1 - - [22/Dec/2026 16:05:02] \
+            \"GET /page HTTP/1.1\" 200 - 1 0.1 0.{number:03}\n"
+        )
+    };
+    let log = folder.write("a.log", &(0..150).map(request).collect::<String>());
+    let report = folder.expect(0, &["inspect", "--json", "--top", "120", &log]);
+    let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(report["slowest"].as_array().unwrap().len(), 120);
+}
+
+#[test]
 fn label_command_repeats_the_label_from_the_log() {
     let folder = TestFolder::new("label");
     let cleaned = folder.clean("odoo17.log", &["--key-file", "key"]);
@@ -243,6 +306,20 @@ fn several_logs_share_the_labels() {
     };
     assert_eq!(label(LOGS[0]), label(LOGS[1]));
     assert_eq!(label(LOGS[0]), label(LOGS[2]));
+}
+
+#[test]
+fn a_rule_for_names_leaves_the_logger_of_a_json_record() {
+    let folder = TestFolder::new("rule-for-name");
+    folder.write("olc.toml", "[[rule]]\nkind = \"name\"\nfield = \"name\"\n");
+    let record = |name: &str| {
+        format!(
+            "{{\"levelname\": \"INFO\", \"name\": \"odoo.x\", \"extra\": {{\"name\": \"{name}\"}}}}\n"
+        )
+    };
+    folder.write("a.log", &record("Anna Smith"));
+    let output = folder.expect(0, &["stream", "--mode", "redact", "a.log"]);
+    assert_eq!(output, record("[NAME]"));
 }
 
 #[test]
@@ -498,4 +575,109 @@ fn json_lists_of_secrets_are_masked() {
             "{line}"
         );
     }
+}
+
+#[test]
+fn own_values_are_hidden_in_short_numbers_of_json() {
+    let folder = TestFolder::new("json-own-values");
+    let record = |value: &str| {
+        format!("{{\"levelname\": \"INFO\", \"message\": \"x\", \"order\": {value}}}\n")
+    };
+    let log = folder.write("a.log", &record("7421"));
+    let known = folder.write("known.txt", "7421\n");
+    let without = folder.expect(0, &["stream", &log]);
+    assert_eq!(without, record("7421"));
+    let options = ["stream", &log, "--known-values", &known, "--mode", "redact"];
+    let masked = folder.expect(0, &options);
+    assert!(!masked.contains("7421"), "{masked}");
+    assert!(serde_json::from_str::<serde_json::Value>(&masked).is_ok());
+}
+
+#[test]
+fn files_that_are_not_logs_are_refused() {
+    let folder = TestFolder::new("not-logs");
+    let utf16 = "password=hunter2\n"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes);
+    for data in [
+        b"BZh91AY&SY\x01password=hunter2\n".to_vec(),
+        b"PK\x03\x04password=hunter2\n".to_vec(),
+        utf16.collect(),
+    ] {
+        fs::write(folder.path.join("a.log"), &data).unwrap();
+        folder.expect(2, &["clean", "a.log", "-o", "b.log"]);
+        folder.expect(2, &["check", "a.log"]);
+        folder.expect(2, &["scan", "a.log"]);
+        assert_eq!(folder.expect(2, &["stream", "a.log"]), "");
+        assert!(!folder.path.join("b.log").exists());
+    }
+}
+
+#[test]
+fn special_files_are_not_replaced() {
+    let folder = TestFolder::new("special");
+    let log = folder.write("a.log", "password=hunter2\n");
+    let pipe = folder.path.join("pipe");
+    let made = Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    folder.expect(2, &["clean", &log, "-o", "pipe", "--force"]);
+    folder.expect(2, &["clean", &log, "-o", "pipe"]);
+    assert!(fs::metadata(pipe).unwrap().file_type().is_fifo());
+}
+
+#[test]
+fn the_result_is_written_behind_a_symbolic_link() {
+    let folder = TestFolder::new("symlink");
+    let log = folder.write("a.log", "password=hunter2\n");
+    fs::create_dir(folder.path.join("store")).unwrap();
+    folder.write("store/clean.log", "old\n");
+    let link = folder.path.join("clean.log");
+    symlink("store/clean.log", &link).unwrap();
+    folder.expect(2, &["clean", &log, "-o", "clean.log"]);
+    folder.expect(0, &["clean", &log, "-o", "clean.log", "--force"]);
+    assert_eq!(folder.read("store/clean.log"), "password=[PASSWORD]\n");
+    assert!(link.symlink_metadata().unwrap().is_symlink());
+    symlink("missing", folder.path.join("broken.log")).unwrap();
+    folder.expect(2, &["clean", &log, "-o", "broken.log", "--force"]);
+}
+
+#[test]
+fn own_values_are_hidden_in_the_database_of_a_record() {
+    let folder = TestFolder::new("own-database");
+    let record = "2026-12-22 16:05:02,100 27 INFO acme_prod odoo.x: started\n";
+    let log = folder.write("a.log", record);
+    folder.write("names", "acme_prod\n");
+    folder.write(
+        "olc.toml",
+        "[[rule]]\nkind = \"client\"\npattern = \"acme_[a-z]+\"\n",
+    );
+    folder.expect(0, &["clean", &log, "-o", "b.log"]);
+    assert!(folder.read("b.log").contains("INFO [CLIENT:"));
+    fs::remove_file(folder.path.join("olc.toml")).unwrap();
+    folder.expect(1, &["check", "--known-values", "names", &log]);
+    folder.expect(
+        0,
+        &["clean", &log, "-o", "c.log", "--known-values", "names"],
+    );
+    assert!(folder.read("c.log").contains("INFO [CUSTOM:"));
+    folder.expect(0, &["check", "--known-values", "names", "c.log"]);
+}
+
+#[test]
+fn two_results_do_not_go_to_one_file() {
+    let folder = TestFolder::new("two-links");
+    let logs = [
+        folder.write("a.log", "one\n"),
+        folder.write("b.log", "two\n"),
+    ];
+    fs::create_dir(folder.path.join("out")).unwrap();
+    let store = folder.write("store.log", "old\n");
+    symlink("../store.log", folder.path.join("out/a.log")).unwrap();
+    symlink("../store.log", folder.path.join("out/b.log")).unwrap();
+    folder.expect(2, &["clean", &logs[0], &logs[1], "-o", "out", "--force"]);
+    assert_eq!(folder.read(&store), "old\n");
+    fs::remove_file(folder.path.join("out/b.log")).unwrap();
+    fs::remove_file(folder.path.join("out/a.log")).unwrap();
+    symlink("b.log", folder.path.join("out/a.log")).unwrap();
+    folder.expect(2, &["clean", &logs[1], &logs[0], "-o", "out", "--force"]);
 }

@@ -36,13 +36,17 @@ pub(crate) enum Outcome {
 fn open(files: &[PathBuf], options: &ReadOptions, filter: &Filter) -> Result<Vec<Source>> {
     let mut sources = Vec::with_capacity(files.len());
     for path in files {
-        let mut source = Source::open(path)?;
-        source.layout = options.layout(source.layout);
-        check_filter(&source, filter)?;
-        source.select(filter)?;
-        sources.push(source);
+        sources.push(open_log(path, options, filter)?);
     }
     Ok(sources)
+}
+
+fn open_log(path: &Path, options: &ReadOptions, filter: &Filter) -> Result<Source> {
+    let mut source = Source::open(path)?;
+    source.layout = options.layout(source.layout);
+    check_filter(&source, filter)?;
+    source.select(filter)?;
+    Ok(source)
 }
 
 fn check_filter(source: &Source, filter: &Filter) -> Result<()> {

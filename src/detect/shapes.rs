@@ -5,6 +5,8 @@ use std::ops::Range;
 
 use memchr::{memchr, memchr_iter, memmem};
 
+use super::fields::login_kind;
+use super::runs::Run;
 use super::triggers::SecretPrefix;
 use super::values::is_placeholder;
 use super::{Method, Page, Rule};
@@ -13,6 +15,7 @@ use crate::kind::Kind;
 use crate::mask::{is_fake_ip, mask_length};
 
 const LINK_LIMIT: usize = 4096;
+const EXAMINED_KEY: usize = 256;
 
 const fn rule(name: &'static str) -> Rule {
     Rule::new(Method::Shape, name)
@@ -122,15 +125,19 @@ fn display_name(page: &mut Page<'_>, address: usize) {
 }
 
 /// Records the login and the password of `https://login:password@host`.
-fn credentials(page: &mut Page<'_>, at: usize) -> Option<usize> {
+///
+/// Returns `None` if the sign at `found` may still belong to an address.
+fn credentials(page: &mut Page<'_>, found: usize) -> Option<usize> {
     let text = page.text;
+    let at = found;
     let is_part = |byte: u8| byte > b' ' && !is_quote(byte) && !matches!(byte, b'/' | b'<' | b'>');
     let window = at.saturating_sub(LINK_LIMIT);
     let start = window + text.cut(window, at).skip_back(at - window, is_part);
     if start < 3 || text.cut(start - 3, start) != b"://" {
         return None;
     }
-    let end = text.skip(at, |byte| is_part(byte) && !matches!(byte, b'?' | b'#'));
+    let near = text.cut(0, at + LINK_LIMIT);
+    let end = near.skip(at, |byte| is_part(byte) && !matches!(byte, b'?' | b'#'));
     let at = text.cut(0, end).skip_back(end, |byte| byte != b'@') - 1;
     let after_mask = start + mask_length(text.cut(start, at)).unwrap_or(0);
     let colon = memchr(b':', text.cut(after_mask, at)).map_or(at, |found| after_mask + found);
@@ -143,10 +150,13 @@ fn credentials(page: &mut Page<'_>, at: usize) -> Option<usize> {
     if colon == at {
         add(start..at, Kind::Token);
     } else {
-        add(start..colon, Kind::Login);
+        let login = text.cut(start, colon);
+        add(start..colon, login_kind(login));
         add(colon + 1..at, Kind::Password);
     }
-    Some(at + 1)
+    let is_shown = |kind: Kind| page.disabled.contains(&kind);
+    let is_part_shown = is_shown(Kind::Token) || is_shown(Kind::Password);
+    (found == at || !is_part_shown).then_some(at + 1)
 }
 
 fn phone(page: &mut Page<'_>, at: usize) -> usize {
@@ -257,7 +267,7 @@ fn is_version(text: &[u8], start: usize, end: usize) -> bool {
             let name = text.skip_back(start - 1, is_token);
             name < start - 1 && !matches!(text.before(name), b'/' | b'.' | b':')
         }
-        b'>' => true,
+        b'>' => text.at(end) != b'<',
         b'=' => text.before(start - 1) == b'=',
         b' ' => text
             .cut(start.saturating_sub(8), start - 1)
@@ -468,20 +478,8 @@ pub(super) fn prefixed(page: &mut Page<'_>, prefix: SecretPrefix, found: &Range<
     if !starts_word(text, start) {
         return;
     }
-    let is_value = |byte: u8| is_token(byte) || byte == b'.';
     match prefix {
-        SecretPrefix::Jwt => {
-            let is_inside = page.spans.last().is_some_and(|last| last.range.end > start);
-            let first = text.skip(start, is_token);
-            if is_inside || first - start <= 8 || text.at(first) != b'.' {
-                return;
-            }
-            let end = text.skip(first, is_value);
-            let rest = text.cut(first, end).split(|&byte| byte == b'.');
-            if text.cut(start, start + 3) == b"eyJ" && rest.into_iter().any(|part| part.len() > 8) {
-                page.add(start..end, Kind::Token, rule("jwt"));
-            }
-        }
+        SecretPrefix::Jwt => jwt(page, start),
         SecretPrefix::AuthScheme => {
             let end = text.skip(found.end, |byte| {
                 is_base64(byte) || matches!(byte, b'.' | b'~')
@@ -492,17 +490,31 @@ pub(super) fn prefixed(page: &mut Page<'_>, prefix: SecretPrefix, found: &Range<
             }
         }
         SecretPrefix::Service { least_rest } => {
-            let end = text.skip(found.end, |byte| is_value(byte) || byte == b'/');
-            let end = text
-                .cut(0, end)
-                .skip_back(end, |byte| matches!(byte, b'.' | b'/'));
+            let end = page.end_of_run(Run::ServiceKey, start, || {
+                let end = text.skip(start, |byte| is_token(byte) || matches!(byte, b'.' | b'/'));
+                text.skip_back(end, |byte| matches!(byte, b'.' | b'/'))
+            });
             if end >= found.end + usize::from(least_rest) {
                 page.add(start..end, Kind::Token, rule("service-key"));
             }
         }
+        SecretPrefix::Random {
+            beginning,
+            least_run,
+        } => {
+            let end = page.end_of_run(Run::RandomKey, start, || text.skip(start, is_token));
+            let rest = text.cut(found.end, end.min(found.end + EXAMINED_KEY));
+            let mut runs = rest.split(|byte| !byte.is_ascii_alphanumeric());
+            let is_random = runs.any(|run| run.len() >= usize::from(least_run));
+            if text.cut(start, found.end) == beginning && is_random {
+                page.add(start..end, Kind::Token, rule("service-key"));
+            }
+        }
         SecretPrefix::Hash => {
-            let end = text.skip(start, |byte| {
-                is_value(byte) || matches!(byte, b'$' | b'/' | b'+' | b'=' | b',')
+            let end = page.end_of_run(Run::Hash, start, || {
+                text.skip(start, |byte| {
+                    is_base64(byte) || matches!(byte, b'.' | b'$' | b',')
+                })
             });
             if end - start >= 40 {
                 page.add(start..end, Kind::Password, rule("password-hash"));
@@ -512,22 +524,35 @@ pub(super) fn prefixed(page: &mut Page<'_>, prefix: SecretPrefix, found: &Range<
     }
 }
 
+fn jwt(page: &mut Page<'_>, start: usize) {
+    let text = page.text;
+    let is_inside = page.spans.last().is_some_and(|last| last.range.end > start);
+    let first = page.end_of_run(Run::Jwt, start, || text.skip(start, is_token));
+    if is_inside || first - start <= 8 || text.at(first) != b'.' {
+        return;
+    }
+    let end = text.skip(first, |byte| is_token(byte) || byte == b'.');
+    let mut rest = text.cut(first, end).split(|&byte| byte == b'.');
+    if text.cut(start, start + 3) == b"eyJ" && rest.any(|part| part.len() > 8) {
+        page.add(start..end, Kind::Token, rule("jwt"));
+    }
+}
+
 fn private_key(page: &mut Page<'_>, found: &Range<usize>) {
     let text = page.text;
     let title = text.cut(found.end, found.end + 40);
     if memmem::find(title, b"PRIVATE KEY").is_none() {
         return;
     }
-    let rest = text.tail(found.end);
-    let end = memmem::find(rest, b"-----END ").and_then(|end| {
-        let line = memmem::find(rest.tail(end + 9), b"-----")?;
-        Some(found.end + end + 9 + line + 5)
+    let end = page.end_of_run(Run::PrivateKey, found.start, || {
+        let rest = text.tail(found.end);
+        let end = memmem::find(rest, b"-----END ").and_then(|end| {
+            let line = memmem::find(rest.tail(end + 9), b"-----")?;
+            Some(found.end + end + 9 + line + 5)
+        });
+        end.unwrap_or(text.len())
     });
-    page.add(
-        found.start..end.unwrap_or(text.len()),
-        Kind::Password,
-        rule("private-key"),
-    );
+    page.add(found.start..end, Kind::Password, rule("private-key"));
 }
 
 #[cfg(test)]

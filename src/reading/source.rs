@@ -16,6 +16,7 @@ use crate::log::record::{Layout, Records, next_record};
 use crate::masking::engine::Block;
 use crate::reading::archive::{Packing, ZSTD_MAGIC, check_is_text, unpack};
 use crate::reading::cutter::Cutter;
+use crate::reading::parallel::in_order;
 use crate::reading::text::{BLOCK, Beginning, Text, too_long};
 
 pub(crate) const CHUNK: usize = 1 << 20;
@@ -47,6 +48,12 @@ pub(crate) struct Source {
     last_beginning: Mutex<Option<Beginning>>,
     file: File,
     metadata: Metadata,
+}
+
+/// The time of the records in a block.
+struct Span {
+    earliest: String,
+    latest: String,
 }
 
 pub(crate) enum Job {
@@ -122,13 +129,64 @@ impl Source {
         usize::try_from(self.size_at_opening().div_ceil(BLOCK as u64)).unwrap_or(usize::MAX)
     }
 
-    /// Skips the blocks without records of the chosen time; reads everything if some block begins
-    /// earlier than the one before it.
-    pub(crate) fn select(&mut self, filter: &Filter) -> Result<()> {
+    /// Skips the blocks without records of the chosen time; the time of every record is read.
+    pub(crate) fn select(&mut self, filter: &Filter, threads: usize) -> Result<()> {
+        self.needs_beginnings = filter.needs_fields();
+        if !filter.has_time() || self.packing.is_some() {
+            return Ok(());
+        }
+        let numbers = (0..self.blocks()).map(Ok);
+        let mut spans = Vec::with_capacity(self.blocks());
+        let find_span = |index| {
+            let block = self.text().block(index)?;
+            Ok(self.span_of(block.data.cut(block.core.start, block.core.end)))
+        };
+        in_order(numbers, threads, find_span, |span| {
+            spans.push(span);
+            Ok(())
+        })?;
+        let is_chosen = |span: &Option<Span>| {
+            span.as_ref().is_some_and(|span| {
+                is_after(&span.latest, filter.since.as_deref())
+                    && is_before(&span.earliest, filter.until.as_deref())
+            })
+        };
+        let first = spans.iter().position(is_chosen).unwrap_or(0);
+        let last = spans.iter().rposition(is_chosen);
+        let last = last.map_or(0, |last| {
+            let rest = spans.iter().skip(last + 1);
+            last + 1 + rest.take_while(|span| span.is_none()).count()
+        });
+        self.chosen_blocks = first..last;
+        Ok(())
+    }
+
+    fn span_of(&self, records: &[u8]) -> Option<Span> {
+        let records = Records::new(records, self.layout);
+        let entries = records.filter_map(|(_, record)| Entry::read(record, self.layout));
+        entries.fold(None, |span, entry| {
+            let Some(mut span) = span else {
+                return Some(Span {
+                    earliest: entry.stamp.to_string(),
+                    latest: entry.stamp.into_owned(),
+                });
+            };
+            if *entry.stamp < *span.earliest {
+                span.earliest = entry.stamp.into_owned();
+            } else if *entry.stamp > *span.latest {
+                span.latest = entry.stamp.into_owned();
+            }
+            Some(span)
+        })
+    }
+
+    /// Does the same by the first record of every block, for a log that is still being written.
+    ///
+    /// Reads everything if some block begins earlier than the one before it.
+    pub(crate) fn select_quickly(&mut self, filter: &Filter) -> Result<()> {
         self.needs_beginnings = filter.needs_fields();
         let (since, until) = (filter.since.as_deref(), filter.until.as_deref());
-        let has_time = since.is_some() || until.is_some();
-        if !has_time || self.packing.is_some() {
+        if !filter.has_time() || self.packing.is_some() {
             return Ok(());
         }
         let mut stamps = Vec::new();

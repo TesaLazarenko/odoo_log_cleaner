@@ -135,9 +135,12 @@ impl Filter {
         !self.needs_text() && !self.needs_fields()
     }
 
+    pub(crate) fn has_time(&self) -> bool {
+        self.since.is_some() || self.until.is_some()
+    }
+
     pub(crate) fn needs_fields(&self) -> bool {
-        self.since.is_some()
-            || self.until.is_some()
+        self.has_time()
             || self.level.is_some()
             || !self.databases.is_empty()
             || !self.loggers.is_empty()

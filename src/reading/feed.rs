@@ -2,10 +2,11 @@
 
 use std::collections::VecDeque;
 use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, ErrorKind, Read};
+use std::mem::replace;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileExt, MetadataExt};
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::thread;
@@ -14,6 +15,7 @@ use std::time::{Duration, Instant};
 use crate::bytes::Bytes;
 use crate::error::{Error, Result};
 use crate::reading::archive::unpack;
+use crate::reading::rotation::{History, neighbours};
 use crate::reading::source::{CHUNK, FileId};
 
 pub(crate) const SILENCE: Duration = Duration::from_millis(200);
@@ -137,6 +139,8 @@ pub(crate) struct Follower {
     path: PathBuf,
     file: File,
     tail: Tail,
+    history: History,
+    is_missed_log: bool,
     successors: VecDeque<Successor>,
     pause: Duration,
 }
@@ -145,10 +149,13 @@ impl Follower {
     /// Starts reading the opened log from the offset; the path may already lead to another file.
     pub(crate) fn new(path: &Path, file: File, offset: u64) -> Result<Self> {
         let tail = Tail::before(&file, offset).map_err(Error::file("прочитати", path))?;
+        let history = History::before(&file, offset).map_err(Error::file("прочитати", path))?;
         Ok(Self {
             path: path.to_owned(),
             file,
             tail,
+            history,
+            is_missed_log: false,
             successors: VecDeque::new(),
             pause: PAUSE,
         })
@@ -163,21 +170,13 @@ impl Follower {
 
     fn find_copy_made_before_truncation(&self) -> Option<File> {
         let stem = self.path.file_stem().map_or(&b""[..], OsStr::as_bytes);
-        let own = self.file.metadata().ok()?;
-        let folder = self.path.parent()?;
-        let folder = if folder.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            folder
+        let is_similar = |path: &PathBuf| {
+            let name = path.file_name().map_or(&b""[..], OsStr::as_bytes);
+            name.starts_with(stem)
         };
-        let copies = fs::read_dir(folder).ok()?.flatten().filter(|entry| {
-            let is_other = entry
-                .metadata()
-                .is_ok_and(|data| data.is_file() && data.ino() != own.ino());
-            is_other && entry.file_name().as_bytes().starts_with(stem)
-        });
+        let copies = neighbours(&self.path, &self.file).filter(is_similar);
         copies
-            .filter_map(|entry| File::open(entry.path()).ok())
+            .filter_map(|path| File::open(path).ok())
             .find(|file| self.tail.is_in(file))
     }
 
@@ -210,9 +209,25 @@ impl Follower {
     }
 
     fn pass_to(&mut self, file: File) -> Event {
-        self.file = file;
+        self.history.end_file();
         self.tail = Tail::default();
+        self.file = file;
+        self.is_missed_log = false;
+        self.pass_to_missed_log();
         Event::Rotation
+    }
+
+    /// Puts off the file, of which nothing was read yet, if another log was written before it.
+    fn pass_to_missed_log(&mut self) -> bool {
+        let Some(missed) = self.history.find_missed_log(&self.path, &self.file) else {
+            return false;
+        };
+        self.successors.push_front(Successor {
+            file: replace(&mut self.file, missed),
+            ready_at: Instant::now() + FAREWELL,
+        });
+        self.is_missed_log = true;
+        true
     }
 }
 
@@ -235,7 +250,12 @@ impl Feed for Follower {
                 }
             }
             if !chunk.is_empty() {
+                let is_first = self.tail.end == 0 && !self.is_missed_log;
+                if is_first && self.pass_to_missed_log() {
+                    return Ok(Event::Rotation);
+                }
                 self.tail.extend(&chunk);
+                self.history.extend(&chunk);
                 return Ok(Event::Data(chunk));
             }
             let is_ready = |successor: &mut Successor| successor.ready_at <= Instant::now();
@@ -252,6 +272,7 @@ impl Feed for Follower {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::io::Write;
 
     use super::*;

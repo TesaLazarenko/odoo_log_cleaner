@@ -81,10 +81,12 @@ fn stream_file(
             "{path} – архів, у ньому не з'являться нові записи; приберіть --follow"
         )));
     }
-    if !options.follow {
+    if options.follow {
+        source.select_quickly(&filter)?;
+    } else {
         check_filter(&source, &filter)?;
+        source.select(&filter, options.read.threads())?;
     }
-    source.select(&filter)?;
     engine.set_filter(filter);
     if options.two_pass {
         let threads = options.read.threads();

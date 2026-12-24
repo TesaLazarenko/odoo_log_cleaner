@@ -45,7 +45,7 @@ fn open_log(path: &Path, options: &ReadOptions, filter: &Filter) -> Result<Sourc
     let mut source = Source::open(path)?;
     source.layout = options.layout(source.layout);
     check_filter(&source, filter)?;
-    source.select(filter)?;
+    source.select(filter, options.threads())?;
     Ok(source)
 }
 

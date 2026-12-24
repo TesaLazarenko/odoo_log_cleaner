@@ -38,6 +38,27 @@ impl Live {
     fn next(&self) -> String {
         self.lines.recv_timeout(TIMEOUT).unwrap()
     }
+
+    fn next_lines(&self, count: usize) -> String {
+        (0..count).map(|_| self.next() + "\n").collect()
+    }
+
+    /// Does the work while the program stands still, as it does when nobody reads its output.
+    fn while_stopped(&self, work: impl FnOnce()) {
+        let signal = |name: &str| {
+            let process = self.child.id().to_string();
+            let status = Command::new("kill").args([name, &process]).status();
+            assert!(status.unwrap().success());
+        };
+        signal("-STOP");
+        work();
+        signal("-CONT");
+    }
+
+    fn assert_silent(&self) {
+        let extra = self.lines.recv_timeout(Duration::from_millis(1500));
+        assert_eq!(extra, Err(RecvTimeoutError::Timeout));
+    }
 }
 
 impl Drop for Live {
@@ -245,6 +266,162 @@ fn a_log_may_become_json_after_rotation() {
     assert_eq!(live.next() + "\n", json("ERROR", "three"));
     rotate(3, &(record(4, "hidden") + &error("four")));
     assert_eq!(live.next() + "\n", error("four"));
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Rotation {
+    Renaming,
+    Copying,
+}
+
+/// Moves the text of the log to another file, as `logrotate` does.
+fn rotate(folder: &TestFolder, way: Rotation, name: &str) {
+    let log = folder.path.join("odoo.log");
+    let old = folder.path.join(name);
+    match way {
+        Rotation::Renaming => {
+            fs::rename(&log, old).unwrap();
+            fs::write(&log, "").unwrap();
+        }
+        Rotation::Copying => {
+            fs::copy(&log, old).unwrap();
+            let log = File::options().write(true).open(&log).unwrap();
+            log.set_len(0).unwrap();
+        }
+    }
+}
+
+fn start_after_one_record(folder: &TestFolder) -> (Live, ChildStdin) {
+    folder.write("odoo.log", &record(1, "one"));
+    let (live, stdin) = Live::start(folder, &["stream", "--follow", "odoo.log"]);
+    assert_eq!(live.next_lines(1), record(1, "one"));
+    (live, stdin)
+}
+
+/// Writes the texts to the log and rotates it after each one but the last.
+fn write_with_rotations(folder: &TestFolder, way: Rotation, texts: &[String]) {
+    for (number, text) in texts.iter().enumerate() {
+        if number > 0 {
+            rotate(folder, way, "odoo.log.0");
+            for old in (0..number).rev() {
+                let name = |number: usize| folder.path_of(&format!("odoo.log.{number}"));
+                fs::rename(name(old), name(old + 1)).unwrap();
+            }
+        }
+        append(folder, "odoo.log", text);
+    }
+}
+
+fn assert_nothing_is_lost(way: Rotation) {
+    for rotations in 1..=3 {
+        let folder = TestFolder::new(&format!("rotations-{way:?}-{rotations}"));
+        let (live, _stdin) = start_after_one_record(&folder);
+        let pair = |start: usize| record(start, "first") + &record(start + 1, "last");
+        let texts: Vec<String> = (0..=rotations).map(|number| pair(2 + number * 4)).collect();
+        live.while_stopped(|| write_with_rotations(&folder, way, &texts));
+        assert_eq!(live.next_lines(texts.len() * 2), texts.concat());
+        live.assert_silent();
+    }
+}
+
+#[test]
+fn several_renamings_during_a_pause_do_not_lose_records() {
+    assert_nothing_is_lost(Rotation::Renaming);
+}
+
+#[test]
+fn several_truncations_during_a_pause_do_not_lose_records() {
+    assert_nothing_is_lost(Rotation::Copying);
+}
+
+#[test]
+fn a_log_truncated_before_it_was_read_is_found_in_its_copy() {
+    let folder = TestFolder::new("rotation-unread");
+    let (live, _stdin) = start_after_one_record(&folder);
+    rotate(&folder, Rotation::Copying, "odoo.log.1");
+    live.assert_silent();
+    live.while_stopped(|| {
+        append(&folder, "odoo.log", &record(5, "two"));
+        rotate(&folder, Rotation::Copying, "odoo.log.2");
+        append(&folder, "odoo.log", &record(6, "three"));
+    });
+    assert_eq!(live.next_lines(2), record(5, "two") + &record(6, "three"));
+    live.assert_silent();
+}
+
+#[test]
+fn only_logs_of_the_same_name_and_time_are_read_after_rotation() {
+    let folder = TestFolder::new("rotation-neighbours");
+    let (live, _stdin) = start_after_one_record(&folder);
+    live.while_stopped(|| {
+        rotate(&folder, Rotation::Renaming, "odoo.log.3");
+        append(
+            &folder,
+            "odoo.log",
+            &(record(5, "two") + &record(6, "three")),
+        );
+        fs::write(folder.path.join("odoo.log.99"), record(5, "two")).unwrap();
+        rotate(&folder, Rotation::Renaming, "odoo.log.1");
+        append(&folder, "odoo.log", &record(9, "four"));
+        folder.write("odoo-debug.log", &record(7, "another log"));
+        folder.write("odoo.log.bak", &record(7, "saved by hand"));
+        folder.write("odoo.log.7", &record(0, "older").replace("16:05", "15:05"));
+        folder.write("odoo.log.8", &record(20, "newer than the log"));
+    });
+    let expected = record(5, "two") + &record(6, "three") + &record(9, "four");
+    assert_eq!(live.next_lines(3), expected);
+    live.assert_silent();
+}
+
+#[test]
+fn every_name_of_an_old_log_is_known() {
+    let names = [
+        "odoo.log.2",
+        "odoo.log-20261224",
+        "odoo.2.log",
+        "odoo-20261224.log",
+        "odoo-2026-12-24.log",
+    ];
+    for name in names {
+        let folder = TestFolder::new(&format!("rotation-name-{name}"));
+        let (live, _stdin) = start_after_one_record(&folder);
+        let json = "{\"created\": 1797955505.1, \"levelname\": \"INFO\", \"message\": \"two\"}\n";
+        live.while_stopped(|| {
+            rotate(&folder, Rotation::Copying, "odoo.log.9");
+            append(&folder, "odoo.log", json);
+            rotate(&folder, Rotation::Copying, name);
+            append(&folder, "odoo.log", &record(9, "three"));
+        });
+        assert_eq!(live.next_lines(2), json.to_owned() + &record(9, "three"));
+    }
+}
+
+#[test]
+fn a_packed_log_between_rotations_is_named() {
+    let folder = TestFolder::new("rotation-packed");
+    folder.write("odoo.log", &record(1, "one"));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_olc"))
+        .args(["stream", "--follow", "odoo.log"])
+        .current_dir(&folder.path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut errors = child.stderr.take().unwrap();
+    let lines = read_lines(child.stdout.take().unwrap());
+    let live = Live { child, lines };
+    assert_eq!(live.next_lines(1), record(1, "one"));
+    live.while_stopped(|| {
+        rotate(&folder, Rotation::Renaming, "odoo.log.2");
+        fs::write(folder.path.join("odoo.log.1.gz"), gzip(&record(5, "two"))).unwrap();
+        append(&folder, "odoo.log", &record(9, "three"));
+    });
+    assert_eq!(live.next_lines(1), record(9, "three"));
+    live.assert_silent();
+    drop(live);
+    let mut text = String::new();
+    errors.read_to_string(&mut text).unwrap();
+    assert_eq!(text.matches("odoo.log.1.gz").count(), 2, "{text}");
 }
 
 #[test]
@@ -559,6 +736,115 @@ fn a_time_range_is_found_in_every_part_of_a_glued_log() {
     let chosen: String = (4000..=4100).map(long_record).collect();
     let output = folder.expect(0, &[&["stream", &log][..], &RANGE].concat());
     assert_eq!(output, chosen.repeat(4));
+}
+
+/// Tells what the commands show for the range and what a look at every record gives.
+fn assert_range(folder: &TestFolder, records: &[String], is_chosen: impl Fn(&str) -> bool) {
+    let log = folder.write("a.log", &records.concat());
+    let chosen = records.iter().filter(|record| is_chosen(record));
+    let expected: String = chosen.map(String::as_str).collect();
+    let output = folder.expect(0, &[&["stream", &log][..], &RANGE].concat());
+    assert!(output == expected, "stream");
+    let arguments = ["clean", "--one-pass", "--force", "-o", "b.log", &log];
+    folder.expect(0, &[&arguments[..], &RANGE].concat());
+    assert!(folder.read("b.log") == expected, "clean");
+}
+
+fn is_in_range(record: &str) -> bool {
+    let stamp = record.get(..19).unwrap();
+    (RANGE[1]..=RANGE[3]).contains(&stamp)
+}
+
+/// About 700 records fill one block of the file.
+#[test]
+fn a_short_piece_of_another_time_is_found_in_any_place() {
+    let folder = TestFolder::new("range-piece");
+    for place in [1, 350, 680, 690, 691, 692, 693, 700, 1000, 2999] {
+        let mut records: Vec<String> = (10_000..13_000).map(long_record).collect();
+        records.splice(place..place, (4000..4010).map(long_record));
+        assert_range(&folder, &records, is_in_range);
+    }
+}
+
+#[test]
+fn a_short_piece_of_another_time_is_found_in_json() {
+    let folder = TestFolder::new("range-json");
+    let filler = "x".repeat(3000);
+    let json = |second: usize| {
+        let created = 1_797_897_600 + second;
+        format!(
+            "{{\"created\": {created}.5, \"levelname\": \"INFO\", \"message\": \"{filler}\"}}\n"
+        )
+    };
+    let mut records: Vec<String> = (10_000..12_000).map(json).collect();
+    records.splice(1000..1000, (4000..4010).map(json));
+    let first = "{\"created\": 17979016";
+    assert_range(&folder, &records, |record| record.starts_with(first));
+}
+
+#[test]
+fn long_records_at_the_edges_of_a_range_are_whole() {
+    let folder = TestFolder::new("range-edges");
+    let middle = "long line\n".repeat(700_000);
+    let mut records: Vec<String> = (3000..5000).map(long_record).collect();
+    for edge in [4000, 4100] {
+        records[edge - 3000].push_str(&middle);
+    }
+    assert_range(&folder, &records, is_in_range);
+}
+
+#[test]
+fn a_range_without_records_is_empty() {
+    let folder = TestFolder::new("range-empty");
+    let records: Vec<String> = (0..3000).chain(5000..8000).map(long_record).collect();
+    assert_range(&folder, &records, is_in_range);
+}
+
+#[test]
+fn a_live_log_is_not_read_whole_for_its_last_minutes() {
+    let folder = TestFolder::new("range-live");
+    let text: String = (0..14_000).map(long_record).collect();
+    folder.write("a.log", &text);
+    let arguments = [
+        "stream",
+        "--follow",
+        "--since",
+        "2026-12-22 03:53:18",
+        "a.log",
+    ];
+    let (live, _stdin) = Live::start(&folder, &arguments);
+    assert_eq!(
+        live.next_lines(2),
+        long_record(13_998) + &long_record(13_999)
+    );
+    let counts = fs::read_to_string(format!("/proc/{}/io", live.child.id())).unwrap();
+    let count = counts.lines().find_map(|line| line.strip_prefix("rchar: "));
+    let count: usize = count.unwrap().parse().unwrap();
+    assert!(count < text.len() / 2, "{count} of {}", text.len());
+}
+
+/// Every log is made of pieces of random times; the numbers come from a simple generator.
+#[test]
+fn a_range_of_glued_logs_is_the_same_as_a_look_at_every_record() {
+    let folder = TestFolder::new("range-random");
+    let mut state = 2026_usize;
+    let mut random = |limit: usize| {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345) % (1 << 31);
+        (state >> 8) % limit
+    };
+    for _ in 0..60 {
+        let mut records = Vec::new();
+        for _ in 0..=random(5) {
+            let length = [3, 40, 900][random(3)];
+            let start = 3500 + random(1000);
+            records.extend((start..start + length).map(long_record));
+        }
+        if random(5) == 0 {
+            let place = random(records.len());
+            records[place].push_str(&"long line\n".repeat(400_000));
+        }
+        assert_range(&folder, &records, is_in_range);
+    }
 }
 
 #[test]

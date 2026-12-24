@@ -1,6 +1,6 @@
 //! Dates of the log. Odoo always writes them in UTC.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jiff::Timestamp;
 use jiff::civil::DateTime;
@@ -50,6 +50,16 @@ pub(crate) fn now() -> u64 {
     passed.map_or(0, |passed| {
         u64::try_from(passed.as_millis()).unwrap_or(u64::MAX)
     })
+}
+
+/// Returns the date of a record that is earlier by this time.
+pub(crate) fn before(stamp: &str, passed: Duration) -> Option<String> {
+    let date: DateTime = stamp.replace(',', ".").parse().ok()?;
+    let millis = TimeZone::UTC.to_timestamp(date).ok()?.as_millisecond();
+    let passed = u64::try_from(passed.as_millis()).ok()?;
+    Some(self::stamp(
+        u64::try_from(millis).ok()?.saturating_sub(passed),
+    ))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +145,14 @@ mod tests {
     fn period(text: &str, zone: &TimeZone) -> (Option<String>, Option<String>) {
         let find = |rounding| moment(text, NOW, zone, rounding);
         (find(Rounding::Down), find(Rounding::Up))
+    }
+
+    #[test]
+    fn an_earlier_date_is_found() {
+        let earlier = |stamp| before(stamp, Duration::from_secs(2));
+        let expected = Some("2025-12-31 23:59:59,250".to_owned());
+        assert_eq!(earlier("2026-01-01 00:00:01,250"), expected);
+        assert_eq!(earlier("2026-13-01 00:00:01,250"), None);
     }
 
     #[test]

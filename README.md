@@ -11,11 +11,18 @@
 
 **Як користуватися:** [посібник користувача](docs/USER_GUIDE.md).
 
+## Встановлення
+
+Готові файли для Linux (AMD64 і ARM64) є на сторінці [Releases](https://github.com/TesaLazarenko/odoo_log_cleaner/releases/latest),
+команди для встановлення – у [посібнику](docs/USER_GUIDE.md#встановлення). Зібрати з коду:
+
+```bash
+cargo install --path .
+```
+
 ## Використання
 
 ```bash
-cargo install --path .                         # встановити команду olc
-
 olc inspect odoo.log                           # що за лог і що в ньому відбувається
 olc scan odoo.log                              # які секрети є і де, без самих значень
 olc clean odoo.log -o clean.log                # створити замаскований файл
@@ -102,6 +109,17 @@ cargo test
 ```
 
 `cargo fmt` без `--check` форматує код.
+
+## Випуск
+
+1. Змініть `version` у `Cargo.toml`, виконайте `cargo build`, щоб оновився `Cargo.lock`, і закомітьте.
+2. Поставте тег із тією самою версією й відправте його: `git tag v1.2.3 && git push origin v1.2.3`.
+
+[GitHub Actions](.github/workflows/release.yml) перевірить код, прогонить тести на AMD64 і ARM64, збере
+статичні програми та створить випуск із контрольними сумами. Якщо щось не пройшло, випуску не буде.
+Спробувати збірку без випуску можна кнопкою **Run workflow** на вкладці Actions.
+
+Ліцензії бібліотек для архівів збирає `cargo about` за налаштуваннями в `about.toml`.
 
 ## Правила коду
 

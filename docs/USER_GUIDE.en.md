@@ -21,8 +21,27 @@ happens on your computer: the program does not use the network.
 
 ## Installation
 
-The program is built from source. You need [rustup](https://rustup.rs) and a C compiler (`gcc` or
-`clang`). In the folder of the project run:
+**Ready program.** The page [Releases](https://github.com/TesaLazarenko/odoo_log_cleaner/releases/latest) has files for Linux on
+AMD64 (Intel, AMD) and ARM64 processors. They work on any common distribution and do not need Rust.
+`uname -m` shows your processor: `x86_64` is AMD64, `aarch64` is ARM64.
+
+For AMD64:
+
+```bash
+curl -fsSL https://github.com/TesaLazarenko/odoo_log_cleaner/releases/latest/download/olc-linux-amd64.tar.gz | tar -xz && sudo install olc-linux-amd64/olc /usr/local/bin/olc
+```
+
+For ARM64:
+
+```bash
+curl -fsSL https://github.com/TesaLazarenko/odoo_log_cleaner/releases/latest/download/olc-linux-arm64.tar.gz | tar -xz && sudo install olc-linux-arm64/olc /usr/local/bin/olc
+```
+
+To update, repeat the same command. The checksums of the archives are in the file `SHA256SUMS` next to
+them.
+
+**Build from source.** You need [rustup](https://rustup.rs) and a C compiler (`gcc` or `clang`). In the
+folder of the project run:
 
 ```bash
 cargo install --path .

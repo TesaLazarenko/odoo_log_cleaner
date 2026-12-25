@@ -21,8 +21,26 @@
 
 ## Встановлення
 
-Програма збирається з коду. Потрібні [rustup](https://rustup.rs) і компілятор C (`gcc` або `clang`).
-У папці проєкту виконайте:
+**Готова програма.** На сторінці [Releases](https://github.com/TesaLazarenko/odoo_log_cleaner/releases/latest) є файли для Linux на
+процесорах AMD64 (Intel, AMD) і ARM64. Вони працюють на будь-якому поширеному дистрибутиві, Rust не
+потрібен. Який у вас процесор, покаже `uname -m`: `x86_64` – це AMD64, `aarch64` – ARM64.
+
+Для AMD64:
+
+```bash
+curl -fsSL https://github.com/TesaLazarenko/odoo_log_cleaner/releases/latest/download/olc-linux-amd64.tar.gz | tar -xz && sudo install olc-linux-amd64/olc /usr/local/bin/olc
+```
+
+Для ARM64:
+
+```bash
+curl -fsSL https://github.com/TesaLazarenko/odoo_log_cleaner/releases/latest/download/olc-linux-arm64.tar.gz | tar -xz && sudo install olc-linux-arm64/olc /usr/local/bin/olc
+```
+
+Для оновлення повторіть ту саму команду. Контрольні суми архівів – у файлі `SHA256SUMS` поряд із ними.
+
+**Збірка з коду.** Потрібні [rustup](https://rustup.rs) і компілятор C (`gcc` або `clang`). У папці
+проєкту виконайте:
 
 ```bash
 cargo install --path .

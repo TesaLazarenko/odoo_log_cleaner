@@ -1,0 +1,5 @@
+# Licenses of the libraries that a release may contain, see .github/workflows/release.yml
+accepted = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "Unicode-3.0", "Unlicense", "Zlib"]
+targets = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]
+ignore-dev-dependencies = true
+private = { ignore = true }

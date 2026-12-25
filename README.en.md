@@ -10,11 +10,18 @@ sessions, cards, contacts and IP addresses with labels. The original does not ch
 **How to use it:** [user guide](docs/USER_GUIDE.en.md). The [plan](docs/PLAN.md) with the reasons for
 the decisions is in Ukrainian.
 
+## Installation
+
+Ready files for Linux (AMD64 and ARM64) are on the page [Releases](https://github.com/TesaLazarenko/odoo_log_cleaner/releases/latest),
+the commands to install them are in the [guide](docs/USER_GUIDE.en.md#installation). To build from source:
+
+```bash
+cargo install --path .
+```
+
 ## Usage
 
 ```bash
-cargo install --path .                         # install the command olc
-
 olc inspect odoo.log                           # what the log is and what happens in it
 olc scan odoo.log                              # which secrets it has and where, without the values
 olc clean odoo.log -o clean.log                # create a masked file
@@ -76,6 +83,14 @@ cargo test
 
 Test instances of Odoo 17–20 that write logs are described in [test_env/README.md](test_env/README.md)
 (in Ukrainian).
+
+## Release
+
+Change `version` in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, commit, then push a tag with
+the same version: `git tag v1.2.3 && git push origin v1.2.3`.
+[GitHub Actions](.github/workflows/release.yml) checks the code, runs the tests on AMD64 and ARM64, builds
+static programs and creates the release. If a check fails, there is no release. The button
+**Run workflow** on the Actions tab makes the same build without a release.
 
 ## License
 

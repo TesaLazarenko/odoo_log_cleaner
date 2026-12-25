@@ -725,6 +725,29 @@ mod tests {
     }
 
     #[test]
+    fn a_name_of_two_words_hides_the_value_in_json() {
+        assert_redacted(
+            r#"{"API key": "hunter2", "extra": {"api key": "hunter3"}}"#,
+            r#"{"API key": "[TOKEN]", "extra": {"api key": "[TOKEN]"}}"#,
+        );
+    }
+
+    #[test]
+    fn an_own_field_is_hidden_after_any_word() {
+        let rule = CustomRule::Field(b"key".to_vec(), Kind::Card);
+        let settings = Settings {
+            rules: vec![rule],
+            ..Settings::default()
+        };
+        let layout = Layout {
+            format: Format::Plain,
+            prefix: Prefix::None,
+        };
+        let cleaned = cleaned_with(settings, "service key: hunter", layout);
+        assert_eq!(cleaned, "service key: [CARD]");
+    }
+
+    #[test]
     fn known_values_are_hidden_in_names_and_numbers_of_json() {
         let mut engine = engine();
         let mut collector = Collector::default();

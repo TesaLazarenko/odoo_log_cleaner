@@ -6,7 +6,7 @@ mod common;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
@@ -155,9 +155,10 @@ fn a_signal_unmounts_the_folder() {
     }
     let folder = TestFolder::new("mount-signal");
     folder.write("odoo.log", RECORD);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_olc"))
+    let child = Command::new(env!("CARGO_BIN_EXE_olc"))
         .args(["mount", "--foreground", "odoo.log", "view"])
         .current_dir(&folder.path)
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let mount = Mount { folder: &folder };
@@ -165,7 +166,8 @@ fn a_signal_unmounts_the_folder() {
     let id = child.id().to_string();
     let result = Command::new("kill").args(["-TERM", &id]).status();
     assert!(result.unwrap().success());
-    child.wait().unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--two-pass"));
     assert_eq!(fs::read_dir(folder.path_of("view")).unwrap().count(), 0);
     std::mem::forget(mount);
 }

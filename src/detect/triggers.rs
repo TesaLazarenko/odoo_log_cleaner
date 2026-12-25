@@ -85,7 +85,7 @@ const fn random(beginning: &'static [u8], least_run: u8) -> SecretPrefix {
     }
 }
 
-const PLACES: [(&str, Place); 44] = [
+const PLACES: [(&str, Place); 45] = [
     ("change_password(", Place::PasswordArguments),
     ("set_password(", Place::PasswordArguments),
     ("check_identity(", Place::PasswordArguments),
@@ -115,6 +115,7 @@ const PLACES: [(&str, Place); 44] = [
     ("/survey/begin/", Place::PathToken),
     ("/survey/submit/", Place::PathToken),
     ("/calendar/join/", Place::PathToken),
+    ("/webhook/", Place::PathToken),
     ("/webhooks/", Place::PathToken),
     ("hooks.slack.com/services/", Place::SlackHook),
     ("/services/t", Place::SlackHook),

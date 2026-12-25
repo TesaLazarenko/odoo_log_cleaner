@@ -71,10 +71,7 @@ fn random_uuids_in_paths_are_tokens() {
         "/my/orders/945ee317-86d2-4967-907a-d403375bfd5e/x",
         "/my/orders/[TOKEN]/x",
     )]);
-    assert_unchanged(&[
-        "/my/orders/945ee317-86d2-1967-907a-d403375bfd5e/x",
-        "order 945ee317-86d2-4967-907a-d403375bfd5e/x",
-    ]);
+    assert_unchanged(&["/my/orders/945ee317-86d2-1967-907a-d403375bfd5e/x"]);
 }
 
 #[test]

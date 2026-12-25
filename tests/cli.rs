@@ -46,6 +46,29 @@ fn records_without_secrets_do_not_change() {
 }
 
 #[test]
+fn a_known_secret_is_hidden_with_the_random_word_inside_it() {
+    const WORD: &str = "Zk3fQ9a1Xc77Pe2Lb84d06Ha5c1f7Re2";
+    let folder = TestFolder::new("known-random");
+    let log = [
+        "password='pw!#$9'",
+        "sent pw!#$9 end",
+        "session_id=3f9a1c77e2b84d06a5c1f7e2",
+        "got 3f9a1c77e2b84d06a5c1f7e2 end",
+    ]
+    .join("\n")
+    .replace('#', WORD);
+    let source = folder.write("known.txt", &log);
+    folder.expect(0, &["clean", &source, "-o", "out.txt", "--mode", "redact"]);
+    let expected = [
+        "password='[PASSWORD]'",
+        "sent [PASSWORD] end",
+        "session_id=[SESSION]",
+        "got [SESSION] end",
+    ];
+    assert_eq!(folder.read("out.txt"), expected.join("\n"));
+}
+
+#[test]
 fn a_text_without_secrets_is_copied_byte_for_byte() {
     let folder = TestFolder::new("plain-copy");
     let plain = "Just a text\r\nwithout secrets\tand without the last line break";

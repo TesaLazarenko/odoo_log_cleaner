@@ -169,6 +169,15 @@ pub(crate) fn classify(name: &[u8]) -> Option<Field> {
     one(name).or_else(|| many(name))
 }
 
+/// Recognises also a name of several words: `API key`.
+pub(super) fn classify_title(title: &[u8]) -> Option<Field> {
+    if !title.contains(&b' ') {
+        return classify(title);
+    }
+    let words: Vec<&[u8]> = title.split(|&byte| byte == b' ').collect();
+    classify(&words.join(&b'_'))
+}
+
 fn one(name: &[u8]) -> Option<Field> {
     exact(name).or_else(|| by_words(name))
 }

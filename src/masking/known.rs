@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::bytes::{Bytes, has_shape, is_word, starts_word};
-use crate::detect::{Method, Rule, Span, classify};
+use crate::detect::{Method, Rule, Span, classify, join_overlapping};
 use crate::masking::kind::Kind;
 
 const SHORTEST: usize = 8;
@@ -134,6 +134,7 @@ impl Known {
         let mut start = 0;
         for end in spans
             .iter()
+            .filter(|span| !span.is_guess())
             .map(|span| span.range.clone())
             .chain(std::iter::once(text.len()..text.len()))
         {
@@ -141,8 +142,8 @@ impl Known {
             start = end.end;
         }
         if !found.is_empty() {
-            spans.append(&mut found);
-            spans.sort_by_key(|span| span.range.start);
+            found.append(spans);
+            *spans = join_overlapping(found);
         }
     }
 

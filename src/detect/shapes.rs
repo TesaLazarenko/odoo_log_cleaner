@@ -6,6 +6,7 @@ use std::ops::Range;
 use memchr::{memchr, memchr_iter, memmem};
 
 use super::fields::login_kind;
+use super::random;
 use super::runs::Run;
 use super::triggers::SecretPrefix;
 use super::values::is_placeholder;
@@ -21,11 +22,13 @@ const fn rule(name: &'static str) -> Rule {
     Rule::new(Method::Shape, name)
 }
 
-pub(super) fn scan(page: &mut Page<'_>) {
+/// Reads the whole text; `field` is the name of the JSON field that holds it.
+pub(super) fn scan(page: &mut Page<'_>, field: Option<&[u8]>) {
     let text = page.text;
     let is_interesting =
         |byte: &u8| byte.is_ascii_digit() || matches!(byte, b'@' | b'+' | b':' | b'-');
     let mut next = 0;
+    let mut read_words = 0;
     while let Some(found) = text.tail(next).iter().position(is_interesting) {
         let at = next + found;
         next = match text.at(at) {
@@ -35,6 +38,9 @@ pub(super) fn scan(page: &mut Page<'_>) {
             b'-' => link_uuid(page, at),
             _ => number(page, at),
         };
+        if read_words < next {
+            read_words = random::scan(page, field, read_words.max(at)..next);
+        }
     }
 }
 

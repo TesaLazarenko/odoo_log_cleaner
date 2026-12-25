@@ -153,6 +153,12 @@ fn serve(options: &Options) -> Result<()> {
         Err(error) => return Err(failed()(error)),
     };
     unmount_on_signal(session.unmount_callable())?;
+    if !options.two_pass {
+        eprintln!(
+            "Увага: без --two-pass ховається менше, ніж у clean: секрет, названий в одному місці \
+            лога, може лишитися відкритим в іншому"
+        );
+    }
     if options.background {
         leave_current_directory().map_err(failed())?;
         io::stderr().write_all(&[READY])?;

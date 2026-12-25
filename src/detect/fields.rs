@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use memchr::{memchr_iter, memchr2_iter, memmem};
 
-use super::keys::{Field, Secrecy, classify};
+use super::keys::{Field, Secrecy, classify, classify_title};
 use super::links::{self, LastArgument, Link};
 use super::runs::Run;
 use super::shapes::{is_email, scheme_length};
@@ -28,6 +28,20 @@ pub(super) fn name_around(text: &[u8], stem: &Range<usize>) -> Range<usize> {
     let start = skip_escape(text, text.skip_back(stem.start, is_name));
     let start = text.skip(start, |byte| byte == b'-').min(stem.start);
     start..text.skip(stem.end, is_name)
+}
+
+/// Returns the name `key` together with `API` before it if this is a name of a secret.
+pub(super) fn title_around(text: &[u8], name: &Range<usize>) -> Option<Range<usize>> {
+    let word = text.cut(name.start, name.end);
+    let is_key = [&b"key"[..], b"keys"]
+        .iter()
+        .any(|known| word.eq_ignore_ascii_case(known));
+    if !is_key || text.before(name.start) != b' ' {
+        return None;
+    }
+    let first = text.skip_back(name.start - 1, |byte| byte.is_ascii_alphanumeric());
+    let title = skip_escape(text, first)..name.end;
+    classify_title(text.cut(title.start, title.end)).map(|_| title)
 }
 
 pub(super) fn read(
@@ -415,7 +429,10 @@ fn bare(page: &mut Page<'_>, field: Field, name: &Range<usize>, link: Link, star
         return value(page, field, start..end);
     }
     let may_have_punctuation = field.is_password();
-    let end = bare_end(page, start, link, may_have_punctuation);
+    let mut end = bare_end(page, start, link, may_have_punctuation);
+    if link == Link::Operator && !may_have_punctuation {
+        end = without_punctuation(text, start, end);
+    }
     let found = text.cut(start, end);
     let unpunctuated = found.skip_back(found.len(), |byte| b",;)]}".contains(&byte));
     let unpunctuated = found.cut(0, unpunctuated);
@@ -444,6 +461,13 @@ fn bare(page: &mut Page<'_>, field: Field, name: &Range<usize>, link: Link, star
         }
         None => value(page, field, start..end),
     }
+}
+
+/// Drops the end of a sentence from `Token x7k2m9qa4b: expired`.
+fn without_punctuation(text: &[u8], start: usize, end: usize) -> usize {
+    let is_punctuation = |byte: u8| matches!(byte, b'.' | b':' | b'!' | b'?');
+    let last = text.skip_back(end, is_punctuation);
+    if last > start { last } else { end }
 }
 
 fn bare_end(page: &mut Page<'_>, start: usize, link: Link, may_have_punctuation: bool) -> usize {
@@ -476,11 +500,18 @@ fn is_source_of_traceback(text: &[u8], index: usize) -> bool {
         .is_some_and(|previous| text.tail(previous).starts_with(b"  File \""))
 }
 
+/// Compares `service_key` with the name `service_key` or `service key`.
+fn is_same_name(column: &[u8], name: &[u8]) -> bool {
+    let is_same =
+        |(one, two): (&u8, &u8)| one.eq_ignore_ascii_case(two) || (*one == b'_' && *two == b' ');
+    column.len() == name.len() && column.iter().zip(name).all(is_same)
+}
+
 /// Tells `u.login = p.email` and `password = self.password` from a password with a dot.
 fn is_column(text: &[u8], name: &Range<usize>, start: usize) -> bool {
     let dot = text.skip(start, is_word);
     let column = text.cut(dot + 1, text.skip(dot + 1, is_word));
-    let is_same_name = column.eq_ignore_ascii_case(text.cut(name.start, name.end));
+    let is_same_name = is_same_name(column, text.cut(name.start, name.end));
     let is_name_of_column = matches!(text.before(name.start), b'.' | b'"');
     text.at(dot) == b'.' && !column.is_empty() && (is_same_name || is_name_of_column)
 }

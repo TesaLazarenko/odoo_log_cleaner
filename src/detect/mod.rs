@@ -4,6 +4,7 @@ mod fields;
 mod keys;
 mod links;
 mod places;
+mod random;
 mod runs;
 mod shapes;
 mod sql;
@@ -23,7 +24,7 @@ use crate::bytes::{Bytes, is_blank, is_quote, is_token, is_word, starts_word};
 use crate::masking::kind::Kind;
 use crate::masking::mask::mask_length;
 use crate::masking::view::View;
-use keys::Field;
+use keys::{Field, classify_title};
 use runs::{Run, Runs};
 use triggers::{Trigger, Triggers};
 
@@ -66,6 +67,13 @@ pub(crate) struct Span {
     pub(crate) kind: Kind,
     pub(crate) rule: Rule,
     pub(crate) is_unlabelled: bool,
+}
+
+impl Span {
+    /// Tells whether the value only looks random, so that every other rule knows it better.
+    pub(crate) fn is_guess(&self) -> bool {
+        self.rule == random::RULE
+    }
 }
 
 pub(crate) struct Detection {
@@ -201,7 +209,7 @@ impl Detector {
     }
 
     pub(crate) fn secrecy(&self, name: &[u8]) -> Option<Secrecy> {
-        self.field(name).map(Field::secrecy)
+        self.field_of_title(name).map(Field::secrecy)
     }
 
     /// Finds secrets in a text or in the value of a JSON field with a known name.
@@ -209,13 +217,13 @@ impl Detector {
     /// Names and addresses count if a contact is mentioned here or `is_near_person` is true.
     pub(crate) fn detect_in(&self, view: &View<'_>, around: &Surroundings<'_>) -> Detection {
         let mut page = Page::new(view, &self.disabled);
-        if let Some(field) = around.name.and_then(|name| self.field(name)) {
+        if let Some(field) = around.name.and_then(|name| self.field_of_title(name)) {
             fields::whole(&mut page, field, around);
         } else if around.name == Some(b"ident") {
             places::session_ident(&mut page);
         }
         self.run_triggers(&mut page);
-        shapes::scan(&mut page);
+        shapes::scan(&mut page, around.name);
         self.run_patterns(&mut page);
         let may_describe_person = !page.spans_if_person.is_empty();
         if page.mentions_person || around.is_near_person {
@@ -236,6 +244,10 @@ impl Detector {
         custom.map(Field::Custom).or_else(|| classify(name))
     }
 
+    fn field_of_title(&self, title: &[u8]) -> Option<Field> {
+        self.field(title).or_else(|| classify_title(title))
+    }
+
     fn run_triggers(&self, page: &mut Page<'_>) {
         let mut read = ReadNames::default();
         for (trigger, range) in self.triggers.find(page.text) {
@@ -254,13 +266,16 @@ impl Detector {
 
     fn run_stem(&self, page: &mut Page<'_>, stem: &Range<usize>, read: &mut ReadNames) {
         let name = fields::name_around(page.text, stem);
+        let title = fields::title_around(page.text, &name)
+            .filter(|_| self.field(page.slice(&name)).is_none());
+        let name = title.unwrap_or(name);
         if let Some(end) = end_of_mask_around(page.text, &name) {
             read.until = end;
             return;
         }
         read.until = name.end;
         if let Some((link, value)) = links::link(page.text, &name)
-            && let Some(field) = self.field(page.slice(&name))
+            && let Some(field) = self.field_of_title(page.slice(&name))
         {
             let before = page.spans.len();
             fields::read(page, field, &name, link, value);
@@ -355,15 +370,16 @@ fn end_of_mask_around(text: &[u8], name: &Range<usize>) -> Option<usize> {
 }
 
 /// Joins the spans that overlap; the more reliable rule names the joined span.
-fn join_overlapping(mut spans: Vec<Span>) -> Vec<Span> {
-    spans.sort_by_key(|span| (span.range.start, span.rule.method, span.kind));
+pub(crate) fn join_overlapping(mut spans: Vec<Span>) -> Vec<Span> {
+    let doubt = |span: &Span| (span.is_guess(), span.rule.method, span.kind);
+    spans.sort_by_key(|span| (span.range.start, doubt(span)));
     let mut result: Vec<Span> = Vec::with_capacity(spans.len());
     for span in spans {
         match result.last_mut() {
             Some(last) if span.range.start < last.range.end => {
                 let end = last.range.end.max(span.range.end);
                 let start = last.range.start;
-                if (span.rule.method, span.kind) < (last.rule.method, last.kind) {
+                if doubt(&span) < doubt(last) {
                     *last = span;
                 }
                 last.range = start..end;

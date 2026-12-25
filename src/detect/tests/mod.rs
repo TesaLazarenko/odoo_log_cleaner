@@ -4,6 +4,7 @@ mod fields;
 mod harmless;
 mod markup;
 mod places;
+mod random;
 mod shapes;
 mod spans;
 mod sql;

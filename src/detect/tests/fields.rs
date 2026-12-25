@@ -222,6 +222,8 @@ fn repeated_names_in_a_long_line_are_read_once() {
         ("eyJ-", 400_000),
         ("/webhooks/a1", 150_000),
         ("cookie: ", 200_000),
+        ("a1b+/", 400_000),
+        (":a:1-x@", 200_000),
         ("cookie=", 200_000),
         ("a@a://a@", 100_000),
         ("sk-", 400_000),

@@ -4,7 +4,8 @@ use std::ops::Range;
 
 use memchr::{memchr, memmem, memrchr};
 
-use super::keys::{Field, Secrecy, classify};
+use super::keys::{Field, Secrecy, classify, classify_title};
+use super::random::is_short_secret;
 use super::shapes::scheme_length;
 use super::values::{innermost_argument, string};
 use crate::bytes::{Bytes, is_blank, is_quote, is_token, is_word};
@@ -84,7 +85,7 @@ pub(crate) fn link(text: &[u8], name: &Range<usize>) -> Option<(Link, usize)> {
     }
 }
 
-/// Reads `password => 'x'`, `password -> x`, `Password is x1y2` and `PASSWORD 'x'`.
+/// Reads `password => 'x'`, `password -> x`, `Password is x1y2`, `PASSWORD 'x'` and `Token x1y2z3w4`.
 fn value_without_sign(
     text: &[u8],
     name: &Range<usize>,
@@ -102,12 +103,21 @@ fn value_without_sign(
         sign
     };
     let quoted = string(text, start);
-    let may_have_value = is_arrow || !in_quotes && is_spaced && (is_verb || quoted.is_some());
+    let may_have_value = is_arrow
+        || !in_quotes
+            && is_spaced
+            && (is_verb
+                || quoted.is_some()
+                || is_short_secret(text.cut(start, text.skip(start, is_token))));
     if !may_have_value {
         return None;
     }
     let name = text.cut(name.start, name.end);
-    let field = classify(name).filter(|field| field.is_password_or_token())?;
+    let field = classify_title(name)?;
+    let is_session = field == Field::Session && !is_arrow && !is_verb && quoted.is_none();
+    if !field.is_password_or_token() && !is_session {
+        return None;
+    }
     let is_secret = if let Some(quoted) = quoted {
         let is_keyword = name.iter().all(u8::is_ascii_uppercase);
         is_arrow
@@ -284,7 +294,7 @@ fn pair(text: &[u8], name: &Range<usize>, start: usize) -> Option<(Link, usize)>
         return Some((Link::HeaderPair, start));
     }
     let is_name = (classify(word).is_some() && word != key) || is_name_of_column(word);
-    let is_token = matches!(classify(key), Some(Field::Token | Field::Tokens));
+    let is_token = matches!(classify_title(key), Some(Field::Token | Field::Tokens));
     let is_text =
         scheme_length(word) == 0 && word.contains(&b' ') && !word.iter().any(u8::is_ascii_digit);
     let is_title = is_title_of(word, key) || (is_token && is_text);

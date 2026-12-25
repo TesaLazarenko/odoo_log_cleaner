@@ -56,7 +56,7 @@ docker logs -f odoo 2>&1 | olc stream          # any source
 ```
 
 In a stream a secret is hidden everywhere after the program has first recognised it. `--two-pass` hides
-the earlier places of a file too. To share a log with others, use `clean`.
+the earlier places of a file too, also together with `--follow`. To share a log with others, use `clean`.
 
 A very big log can be opened as a masked file, without a copy on the disk:
 
@@ -67,9 +67,13 @@ olc unmount ./view
 ```
 
 This needs Linux, `/dev/fuse` and the package `fuse3`; for a container this device is allowed on the host.
-Values become labels of the same length, such as `[TOKEN:9c1f03ab72de****]`. With `--two-pass` the program
-reads the whole log first; without it a secret named in one place may stay open in another. The original
-stays available, so this view is only for yourself.
+Values become labels of the same length, such as `[TOKEN:9c1f03ab72de****]`.
+
+A live log grows here too, and the secrets of new records are hidden everywhere, also after rotation. With
+`--two-pass` the program reads the whole log first; without it a secret named only in old records may stay
+open in other places. By default only the one who made the folder can see it. To let a program of another
+user read the masked log, there is `--allow-other`
+([more](docs/USER_GUIDE.en.md#give-the-log-to-another-program)).
 
 Only the records you need (`inspect`, `scan`, `clean`, `stream`); filters can be combined:
 

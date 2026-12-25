@@ -108,7 +108,8 @@ The original does not change unless you add `--in-place`.
 | Get a masked file | `olc clean odoo.log -o clean.log` |
 | Check the finished file | `olc check clean.log` |
 | Read a masked log, also a live one | `olc stream odoo.log` |
-| Open a huge log without a copy on the disk | `olc mount odoo.log ./view` |
+| Open a huge log without a copy on the disk | `olc mount --two-pass odoo.log ./view` |
+| Give a live log to a program that collects logs | `olc mount --two-pass --allow-other odoo.log ./view` |
 | Find out which label stands for a value | `olc label email --key-file key` |
 | Try the rules on an example | `olc rules test` |
 
@@ -172,7 +173,10 @@ docker logs -f odoo 2>&1 | olc stream     # the output of another program
   output was paused. To stop: Ctrl+C.
 - The last record appears after the next one or after 0.2 s of silence.
 - A secret is hidden everywhere only after the program has first recognised it. To hide the earlier
-  places too, add `--two-pass` for a file.
+  places too, add `--two-pass` for a file. Together with `--follow` the program first learns the whole
+  existing log and then goes on learning from new records.
+- If `--follow` begins with recent records (`--since 5m`), the secrets of the skipped part are known only
+  with `--two-pass`.
 
 To share a log with others, `clean` is better.
 
@@ -182,7 +186,7 @@ To share a log with others, `clean` is better.
 on the disk:
 
 ```bash
-olc mount odoo.log ./view
+olc mount --two-pass odoo.log ./view
 less ./view/odoo.log
 olc unmount ./view
 ```
@@ -190,17 +194,50 @@ olc unmount ./view
 - The folder must be empty. If it does not exist, the program creates it.
 - Values are replaced with [labels of the same length](#labels-in-a-mounted-log), so the size of the file
   does not change.
-- A live log grows together with the original. An unfinished line is not seen until it is complete.
-- `--two-pass` hides more, but reads the whole log first. Without it a secret named in one place of the
-  log may stay open in another; the program warns about this.
+- A live log grows together with the original, and rotation is followed. An unfinished line is not seen
+  until it is complete.
+- The secrets of new records are hidden everywhere, also in older records and after rotation, even if
+  nobody has opened the log yet.
+- `--two-pass` reads the whole log first. Without it the file opens at once, but a secret named only in the
+  records made before `mount` was started may stay open in other places; the program warns about this.
 - `--mode same-length` shows similar made-up values instead of labels.
 - You can give several logs: `olc mount odoo.log odoo.log.1 ./view`.
 
 **You need** Linux, the device `/dev/fuse` and the package `fuse3`. Archives do not open this way, use
 `stream` for them.
 
-**This view is for yourself.** The original stays where it is, and only the one who made the folder can
-see it.
+**By default this view is for yourself.** Only the one who made the folder can see it; even root is refused.
+The original stays where it is.
+
+### Give the log to another program
+
+A program that collects logs usually runs as another user. In this case add `--allow-other` and give that
+program the path to the masked file:
+
+```bash
+olc mount --two-pass --allow-other --key-file key odoo.log ./view
+```
+
+- **All** users of the computer can then read the masked log, but not change it. The permissions of the
+  original do not change, so close it to those who must see only the masked one.
+- If `mount` is not started by root, the file `/etc/fuse.conf` must have the line `user_allow_other`. Root
+  can add it.
+- The program that reads the log must itself check the file from time to time: the file gives no
+  notifications of changes (inotify).
+- `--key-file` keeps the labels of equal values the same after a restart.
+- After a restart `olc` knows only the secrets that are in the present log, and only with `--two-pass`.
+- What has been read cannot be taken back. If a secret first appeared without the name of a field and was
+  recognised later, the reader may have seen the first place.
+
+The rules do not recognise everything, for example a name in the middle of a text. Look through the log
+yourself before you give it to others.
+
+### How many secrets the program remembers
+
+`mount` and `stream` remember the secrets they find, to hide them also where there is no name of a field.
+The size of the log does not matter: only different values take memory. The program remembers from half a
+million to a million of the latest secrets (up to 250 MB) and forgets those that have not been in the log
+for the longest time. Next to the name of a field such a secret is still hidden and is remembered again.
 
 ### Labels in a mounted log
 
@@ -420,6 +457,8 @@ olc clean odoo.log.1 -o clean.log --force &&
 | `… is already compressed, its records will not be here` | one of the logs was compressed while `stream --follow` was paused; clean it separately with `clean` |
 | `there is no /dev/fuse` | for `mount` in a container this device is allowed on the host; without it there are `stream` and `clean` |
 | `fusermount3 is not found` | install the package `fuse3` |
+| `an ordinary user is not allowed to use --allow-other` | ask root to add the line `user_allow_other` to `/etc/fuse.conf`, or remove `--allow-other` |
+| `Warning: without --two-pass less is hidden…` | the program has not learned the secrets of old records; to hide them too, mount the log again with `--two-pass` |
 | `… is still in use` from `unmount` | close the programs that read the log and leave this folder in the terminal |
 | `unknown time zone` | write the full name: `Europe/Kyiv`, not `Kyiv` |
 | `OLC_LANG=…: unknown language …` | the variable `OLC_LANG` can be `uk` or `en` |

@@ -402,7 +402,7 @@ impl Engine {
         core: &Range<usize>,
         output: &mut Vec<u8>,
     ) {
-        let keeps_length = self.masker.mode() == Mode::SameLength;
+        let keeps_length = self.masker.mode().keeps_length();
         let mut done = core.start;
         let masks = findings.iter();
         let mut masks: Vec<_> = masks
@@ -446,7 +446,9 @@ impl Engine {
             is_unlabelled: finding.span.is_unlabelled,
         };
         let first = match self.masker.mode() {
-            Mode::SameLength => return self.masks_of_same_length(record, finding, &secret),
+            Mode::PaddedLabel | Mode::SameLength => {
+                return self.masks_of_same_length(record, finding, &secret);
+            }
             Mode::Redact | Mode::Label => {
                 let mask = self.masker.mask(&secret);
                 [finding.quote, mask.as_slice(), finding.quote].concat()
@@ -467,10 +469,17 @@ impl Engine {
         let raw: Vec<&[u8]> = pieces
             .map(|piece| record.cut(piece.start, piece.end))
             .collect();
-        let mut mask = self.masker.same_length(secret, &raw.concat());
-        if !finding.quote.is_empty() {
-            mask = keep_number(mask);
-        }
+        let raw = raw.concat();
+        let quote = finding.quote;
+        let has_place_for_quotes = finding.pieces.len() == 1 && raw.len() > 2 * quote.len();
+        let mut mask = if quote.is_empty() {
+            self.masker.same_length(secret, &raw)
+        } else if self.masker.mode() == Mode::PaddedLabel && has_place_for_quotes {
+            let inner = raw.cut(quote.len(), raw.len() - quote.len());
+            [quote, &self.masker.same_length(secret, inner), quote].concat()
+        } else {
+            keep_number(self.masker.same_length(secret, &raw))
+        };
         let mut masks = Vec::with_capacity(finding.pieces.len());
         for piece in &finding.pieces {
             let rest = mask.split_off(piece.len().min(mask.len()));
@@ -867,7 +876,7 @@ mod tests {
             prefix: Prefix::DockerJson,
         };
         let first_cut = record.find("extra").unwrap();
-        for mode in [Mode::Redact, Mode::SameLength] {
+        for mode in [Mode::Redact, Mode::PaddedLabel, Mode::SameLength] {
             let engine = Settings::default()
                 .engine(mode, &Key::random().unwrap())
                 .unwrap();
@@ -906,7 +915,12 @@ mod tests {
             format: Format::Json,
             prefix: Prefix::DockerJson,
         };
-        for mode in [Mode::Redact, Mode::Label, Mode::SameLength] {
+        for mode in [
+            Mode::Redact,
+            Mode::Label,
+            Mode::PaddedLabel,
+            Mode::SameLength,
+        ] {
             let line = wrap(record);
             let engine = Settings::default()
                 .engine(mode, &Key::random().unwrap())

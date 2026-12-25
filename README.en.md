@@ -63,8 +63,8 @@ less ./view/odoo.log
 olc unmount ./view
 ```
 
-This needs Linux, `/dev/fuse` and the package `fuse3`. Values become similar made-up ones of the same
-length. The original stays available, so this view is only for yourself.
+This needs Linux, `/dev/fuse` and the package `fuse3`. Values become labels of the same length, such
+as `[TOKEN:9c1f03ab72de****]`. The original stays available, so this view is only for yourself.
 
 Only the records you need (`inspect`, `scan`, `clean`, `stream`):
 
@@ -73,7 +73,8 @@ olc clean odoo.log -o november.log --since 2026-11-01 --until 2026-11-30 --tz Eu
 olc stream --level error --db shop odoo.log
 ```
 
-- `--mode redact` keeps only the kind (`[EMAIL]`), `--mode same-length` keeps the length of lines.
+- `--mode redact` keeps only the kind (`[EMAIL]`), `--mode padded-label` and `--mode same-length` keep
+  the length of lines: the first gives labels, the second similar made-up values.
 - `.gz` and `.zst` are read without unpacking.
 - Prefixes of `docker compose logs`, `docker logs -t` and `journalctl`, and Docker `json-file` are
   recognised automatically.

@@ -75,7 +75,7 @@ fn the_view_is_the_cleaned_log() {
     assert_eq!(fs::read_dir(folder.path_of("view")).unwrap().count(), 3);
     fs::create_dir_all(folder.path_of("all")).unwrap();
     let names = logs.each_ref().map(String::as_str);
-    let clean_all_together = ["--mode", "same-length", "--key-file", "key", "-o", "all"];
+    let clean_all_together = ["--mode", "padded-label", "--key-file", "key", "-o", "all"];
     folder.expect(0, &[&["clean"], &names[..], &clean_all_together].concat());
     for log in LOGS {
         let expected = folder.read(&format!("all/{log}"));
@@ -90,6 +90,28 @@ fn the_view_is_the_cleaned_log() {
         }
     }
     mount.unmount();
+}
+
+#[test]
+fn the_view_shows_labels_or_made_up_values() {
+    let token = "Zq8Kx2Lm9Vb4Nc7Pw3Rt6Ys1Hd5Jf0Ga8Ue2Io";
+    let record =
+        |value: &str| format!("2026-12-22 16:05:02,100 27 INFO db odoo.x: token={value}\n");
+    let folder = TestFolder::new("mount-mode");
+    folder.write("odoo.log", &record(token));
+    for (mode, has_label) in [(None, true), (Some("same-length"), false)] {
+        let mut arguments = vec!["odoo.log", "view"];
+        arguments.extend(mode.map(|mode| ["--mode", mode]).into_iter().flatten());
+        let Some(mount) = Mount::new(&folder, &arguments) else {
+            return;
+        };
+        thread::sleep(Duration::from_millis(400));
+        let shown = folder.read("view/odoo.log");
+        assert_eq!(shown.len(), record(token).len());
+        assert!(!shown.contains(token), "{shown}");
+        assert_eq!(shown.contains("token=[TOKEN:"), has_label, "{shown}");
+        mount.unmount();
+    }
 }
 
 #[test]

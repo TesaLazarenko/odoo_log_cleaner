@@ -17,7 +17,7 @@ use flate2::write::GzEncoder;
 fn no_secret_survives_in_any_mode() {
     let folder = TestFolder::new("modes");
     let secrets = read_sample("secrets.txt");
-    for mode in ["label", "redact", "same-length"] {
+    for mode in ["label", "redact", "padded-label", "same-length"] {
         for log in LOGS {
             let original = read_sample(log);
             assert!(secrets.lines().any(|secret| original.contains(secret)));
@@ -78,21 +78,23 @@ fn a_text_without_secrets_is_copied_byte_for_byte() {
 }
 
 #[test]
-fn same_length_mode_keeps_every_offset() {
+fn modes_of_the_same_length_keep_every_offset() {
     let folder = TestFolder::new("same-length");
     for log in LOGS {
-        let original = read_sample(log);
-        let cleaned = folder.clean(log, &["--mode", "same-length"]);
-        let lengths = |text: &str| text.lines().map(str::len).collect::<Vec<_>>();
-        assert_eq!(lengths(&original), lengths(&cleaned));
-        folder.expect(0, &["check", log, "--against", &sample(log)]);
+        for mode in ["padded-label", "same-length"] {
+            let original = read_sample(log);
+            let cleaned = folder.clean(log, &["--force", "--mode", mode]);
+            let lengths = |text: &str| text.lines().map(str::len).collect::<Vec<_>>();
+            assert_eq!(lengths(&original), lengths(&cleaned));
+            folder.expect(0, &["check", log, "--against", &sample(log)]);
+        }
     }
 }
 
 #[test]
 fn json_stays_valid() {
     let folder = TestFolder::new("json");
-    for mode in ["label", "redact", "same-length"] {
+    for mode in ["label", "redact", "padded-label", "same-length"] {
         let cleaned = folder.clean("odoo20-json.log", &["--force", "--mode", mode]);
         for line in cleaned.lines() {
             let record: serde_json::Value = serde_json::from_str(line).unwrap();
@@ -117,7 +119,7 @@ fn scan_names_the_rules_but_not_the_secrets() {
 fn check_accepts_a_cleaned_log() {
     let folder = TestFolder::new("check-cleaned");
     for log in LOGS {
-        for mode in ["label", "redact"] {
+        for mode in ["label", "redact", "padded-label"] {
             folder.clean(log, &["--force", "--mode", mode]);
             folder.expect(0, &["check", log]);
             folder.expect(0, &["check", log, "--against", &sample(log)]);

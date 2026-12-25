@@ -13,6 +13,7 @@ use crate::bytes::{Bytes, hex_pair};
 use crate::error::{Action, Error, Result};
 use crate::language::{pick, tr};
 use crate::masking::kind::{Kind, KindNames};
+use crate::masking::padded::{self, Label, asterisks};
 use crate::masking::view::percent_code;
 use crate::writing::draft::Draft;
 
@@ -35,10 +36,21 @@ pub(crate) enum Mode {
     ))]
     Redact,
     #[value(help = pick(
+        "[EMAIL:9c1f03ab72de***]: мітка тієї самої довжини, що й значення",
+        "[EMAIL:9c1f03ab72de***]: a label as long as the value"
+    ))]
+    PaddedLabel,
+    #[value(help = pick(
         "Підставне значення тієї самої довжини",
         "A made-up value of the same length"
     ))]
     SameLength,
+}
+
+impl Mode {
+    pub(crate) fn keeps_length(self) -> bool {
+        matches!(self, Self::PaddedLabel | Self::SameLength)
+    }
 }
 
 pub(crate) struct Key([u8; KEY_LENGTH]);
@@ -166,16 +178,27 @@ impl Masker {
         if !label {
             return format!("[{name}]").into_bytes();
         }
-        let digest = self.digest(&normalize(kind, value));
-        format!("[{name}:{}]", to_hex(digest.cut(0, LABEL_DIGITS / 2))).into_bytes()
+        format!("[{name}:{}]", self.code(secret)).into_bytes()
     }
 
+    fn code(&self, secret: &Secret<'_>) -> String {
+        let digest = self.digest(&normalize(secret.kind, secret.value));
+        to_hex(digest.cut(0, LABEL_DIGITS / 2))
+    }
+
+    /// Returns a mask as long as `raw`, the value as it is written in the log.
     pub(crate) fn same_length(&self, secret: &Secret<'_>, raw: &[u8]) -> Vec<u8> {
         if !secret.is_comparable() {
-            return raw
-                .iter()
-                .map(|&byte| if byte == b'\n' { byte } else { b'*' })
-                .collect();
+            return asterisks(raw).collect();
+        }
+        if self.mode == Mode::PaddedLabel {
+            let name = self.names.name(secret.kind).to_ascii_uppercase();
+            let label = Label {
+                name: &name,
+                short_name: secret.kind.short_name(),
+                code: &self.code(secret),
+            };
+            return label.in_place_of(raw);
         }
         let seed = self.digest(&normalize(secret.kind, secret.value));
         let mut noise = Noise {
@@ -227,6 +250,7 @@ pub(crate) fn is_fake_ip(address: IpAddr) -> bool {
 }
 
 /// Returns the length of the mask at the beginning of the text: `[EMAIL:9c1f03ab72de]`.
+/// An incomplete one, such as `[EMAIL:9c1f]`, `[E:9c1f]` or `[IP***]`, must have a known name.
 pub(crate) fn mask_length(text: &[u8]) -> Option<usize> {
     if text.first() != Some(&b'[') || !text.at(1).is_ascii_uppercase() {
         return None;
@@ -234,14 +258,18 @@ pub(crate) fn mask_length(text: &[u8]) -> Option<usize> {
     let name = text.skip(1, |byte| {
         byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_'
     });
-    let end = match text.at(name) {
-        b':' => text.skip(name + 1, |byte| {
-            byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')
-        }),
-        _ => name,
+    let code = name + usize::from(text.at(name) == b':');
+    let end_of_code = text.skip(code, |byte| {
+        byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')
+    });
+    let end = text.skip(end_of_code, |byte| byte == b'*');
+    let has_known_name = || Kind::is_name_of_label(text.cut(1, name));
+    let is_mask = match (code > name, end_of_code - code, end - end_of_code) {
+        (false, 0, 0) | (true, LABEL_DIGITS, _) if name > 2 => true,
+        (false, 0, 1..) | (true, padded::FEWEST_DIGITS..LABEL_DIGITS, 0) => has_known_name(),
+        _ => false,
     };
-    let is_mask = end == name || end == name + 1 + LABEL_DIGITS;
-    (name > 2 && is_mask && text.at(end) == b']').then_some(end + 1)
+    (is_mask && text.at(end) == b']').then_some(end + 1)
 }
 
 /// Brings different spellings of one value together, so that they get the same label.
@@ -517,7 +545,46 @@ mod tests {
                 assert_eq!(mask_length(&mask), Some(mask.len()), "{kind:?}");
             }
         }
-        assert_eq!(mask_length(b"[EMAIL:9c1f03ab72d]"), None);
+        assert_eq!(mask_length(b"[RULE_2:9c1f03ab72d]"), None);
+    }
+
+    #[test]
+    fn padded_labels_are_recognised() {
+        let masker = masker(Mode::PaddedLabel);
+        for kind in [
+            Kind::Session,
+            Kind::Phone,
+            Kind::Identity,
+            Kind::Ip,
+            Kind::KNOWN_VALUE,
+        ] {
+            for length in 8..40 {
+                let value = vec![b'7'; length];
+                let mask = masker.same_length(&secret(kind, &value), &value);
+                assert_eq!(mask.len(), length);
+                assert_eq!(mask_length(&mask), Some(length), "{kind:?} {length}");
+            }
+        }
+        for text in [
+            "[PORT:8069]",
+            "[PIN***]",
+            "[EMAIL:9c]",
+            "[EMAIL:9c1f*]",
+            "[P]",
+            "[W:9c1f]",
+        ] {
+            assert_eq!(mask_length(text.as_bytes()), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_padded_label_begins_like_the_ordinary_one() {
+        let value = b"olena.kovalenko@acme.example";
+        let secret = secret(Kind::Email, value);
+        let padded = masker(Mode::PaddedLabel).same_length(&secret, value);
+        let label = masker(Mode::Label).mask(&secret);
+        assert!(padded.starts_with(&label[..label.len() - 1]));
+        assert!(padded.ends_with(b"********]"));
     }
 
     #[test]

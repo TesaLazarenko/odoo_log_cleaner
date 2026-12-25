@@ -88,7 +88,8 @@ olc clean odoo.log -o clean.log --key-file key
 olc label email --key-file key                 # значення вводиться з клавіатури
 ```
 
-- `--mode redact` лишає тільки тип (`[EMAIL]`), `--mode same-length` зберігає довжину рядків.
+- `--mode redact` лишає тільки тип (`[EMAIL]`), `--mode padded-label` і `--mode same-length`
+  зберігають довжину рядків: перший дає мітки, другий – схожі вигадані значення.
 - Кілька логів: `olc clean odoo.log odoo.log.1 -o папка`.
 - Архіви `.gz` і `.zst` читаються без розпакування: `olc clean odoo.log.2.gz -o clean.log.gz`.
 - Префікси `docker compose logs`, `docker logs -t`, `journalctl` і файли Docker `json-file`

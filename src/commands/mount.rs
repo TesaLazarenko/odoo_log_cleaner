@@ -9,7 +9,7 @@ use std::path::{self, Path, PathBuf};
 use std::process::{self, ChildStderr, Command, Stdio};
 use std::thread;
 
-use clap::{Args, ValueHint};
+use clap::{Args, ValueEnum, ValueHint};
 use fuser::{Config, MountOption, Session, SessionUnmounter};
 use memchr::memchr;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
@@ -31,6 +31,30 @@ const MOST_SERVING_THREADS: usize = 8;
 const READY: u8 = 0;
 
 const BACKGROUND: &str = "OLC_MOUNT_IN_BACKGROUND";
+
+/// The modes that keep the places of the original, so that any part can be read at once.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum MountMode {
+    #[value(help = pick(
+        "[EMAIL:9c1f03ab72de***]: мітка тієї самої довжини, що й значення",
+        "[EMAIL:9c1f03ab72de***]: a label as long as the value"
+    ))]
+    PaddedLabel,
+    #[value(help = pick(
+        "Підставне значення тієї самої довжини",
+        "A made-up value of the same length"
+    ))]
+    SameLength,
+}
+
+impl From<MountMode> for Mode {
+    fn from(mode: MountMode) -> Self {
+        match mode {
+            MountMode::PaddedLabel => Self::PaddedLabel,
+            MountMode::SameLength => Self::SameLength,
+        }
+    }
+}
 
 #[derive(Debug, Args)]
 pub(crate) struct Options {
@@ -69,12 +93,23 @@ pub(crate) struct Options {
     two_pass: bool,
     #[arg(
         long,
+        value_enum,
+        value_name = pick("РЕЖИМ", "MODE"),
+        help_heading = help::masking(),
+        help = pick(
+            "Чим замінювати значення; типово padded-label",
+            "What to replace values with; padded-label by default"
+        )
+    )]
+    mode: Option<MountMode>,
+    #[arg(
+        long,
         value_name = pick("ФАЙЛ", "FILE"),
         value_hint = ValueHint::FilePath,
         help_heading = help::masking(),
         help = pick(
-            "Файл із ключем; з тим самим ключем підставні значення ті самі",
-            "File with the key; the same key gives the same made-up values"
+            "Файл із ключем міток; якщо його немає, буде створено",
+            "File with the key of the labels; created if it does not exist"
         )
     )]
     key_file: Option<PathBuf>,
@@ -111,6 +146,15 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
         )
     );
     Ok(())
+}
+
+/// A mode of the settings that changes the length is meant for the other commands.
+fn choose_mode(argument: Option<MountMode>, setting: Option<Mode>) -> Mode {
+    let setting = setting.filter(|mode| mode.keeps_length());
+    argument
+        .map(Into::into)
+        .or(setting)
+        .unwrap_or(Mode::PaddedLabel)
 }
 
 /// Tells whether this process is the one that `start_in_background` has started.
@@ -181,7 +225,8 @@ fn serve(options: &Options) -> Result<()> {
     let sources = open(&options.files, &options.read, &Filter::default())?;
     let logs = logs(&sources)?;
     let key = key(options.key_file.as_deref())?;
-    let mut engine = settings.engine(Mode::SameLength, &key)?;
+    let mode = choose_mode(options.mode, settings.mode);
+    let mut engine = settings.engine(mode, &key)?;
     if is_folder_missing {
         fs::create_dir(&folder).map_err(Error::file(Action::Create, &folder))?;
     }
@@ -299,4 +344,19 @@ fn unmount_on_signal(mut unmounter: SessionUnmounter) -> Result<()> {
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_mode_of_the_view_always_keeps_the_length() {
+        let padded = Mode::PaddedLabel;
+        assert_eq!(choose_mode(None, None), padded);
+        assert_eq!(choose_mode(None, Some(Mode::Label)), padded);
+        assert_eq!(choose_mode(None, Some(Mode::SameLength)), Mode::SameLength);
+        let argument = Some(MountMode::PaddedLabel);
+        assert_eq!(choose_mode(argument, Some(Mode::SameLength)), padded);
+    }
 }

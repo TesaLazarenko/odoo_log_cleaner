@@ -154,7 +154,8 @@ disappear from the original forever. So the program asks to confirm this with `-
 |---|---|---|
 | `label` (default) | `[EMAIL:9139092c8223]` | you need to see which records are about the same person or token |
 | `redact` | `[EMAIL]` | you need the most privacy |
-| `same-length` | `ypgk.epfsm@olsk.ocusslh` | the length of lines matters |
+| `padded-label` | `[EMAIL:9139092c8223***]` | the length of lines matters; `mount` shows a log this way |
+| `same-length` | `ypgk.epfsm@olsk.ocusslh` | the length matters and the log must look real |
 
 Check a file of the mode `same-length` only with `--against`: made-up values look like real ones, so an
 ordinary `check` takes them for secrets.
@@ -187,12 +188,12 @@ olc unmount ./view
 ```
 
 - The folder must be empty. If it does not exist, the program creates it.
-- Values are replaced with made-up ones of the same length, so the size of the file does not change.
+- Values are replaced with [labels of the same length](#labels-in-a-mounted-log), so the size of the file
+  does not change.
 - A live log grows together with the original. An unfinished line is not seen until it is complete.
 - `--two-pass` hides more, but reads the whole log first. Without it a secret named in one place of the
   log may stay open in another; the program warns about this.
-- A token becomes another token, without labels `[TOKEN:…]`. To see the change, compare a line with the
-  original.
+- `--mode same-length` shows similar made-up values instead of labels.
 - You can give several logs: `olc mount odoo.log odoo.log.1 ./view`.
 
 **You need** Linux, the device `/dev/fuse` and the package `fuse3`. Archives do not open this way, use
@@ -200,6 +201,37 @@ olc unmount ./view
 
 **This view is for yourself.** The original stays where it is, and only the one who made the folder can
 see it.
+
+### Labels in a mounted log
+
+A token of 38 characters becomes a label that also has exactly 38 characters, together with the
+brackets, the name, the colon and the asterisks:
+
+```
+Zq8Kx2Lm9Vb4Nc7Pw3Rt6Ys1Hd5Jf0Ga8Ue2Io
+[TOKEN:7234fb327bc6******************]
+```
+
+- `TOKEN` is the kind of the value.
+- `7234fb327bc6` is the code of the value. It is not a part of the token, and the token cannot be restored
+  from it without the key. Equal values have equal codes, so you can see where else the same token is.
+- `*` fills the label up to the length of the original.
+
+The shorter the value, the less fits:
+
+| Value | Label |
+|---|---|
+| a phone, 13 characters | `[PHONE:b1308]`: a part of the code |
+| a phone, 10 characters | `[P:89fb4e]`: a short name |
+| a session in a request line, 8 characters | `[S:9c1f]` |
+| the IP `8.8.8.8` | `[IP***]`: only the kind |
+| a name, 5 characters | `*****` |
+| a password or a card | always asterisks |
+
+Short names: `P` is a phone, `S` a session, `E` an email, `L` a login, `N` a name, `A` an address, `T` a
+token, `ID` a document, `C` your own value. Short codes of different values are sometimes equal, so use
+`clean` for an exact analysis. The codes begin as in `clean` if you give the same `--key-file`
+(except IP: `clean` puts made-up addresses instead of them).
 
 ## Select the records you need
 

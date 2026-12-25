@@ -3,25 +3,44 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use clap::Args;
+use clap::{Args, ValueHint};
 
 use super::report::{Report, Style};
 use super::{Outcome, learn, open};
 use crate::cli::{ReadOptions, RuleOptions};
 use crate::error::Result;
+use crate::help;
+use crate::language::pick;
 use crate::log::filter::{Filter, FilterOptions};
 use crate::masking::mask::{Key, Mode};
 
 #[derive(Debug, Args)]
 pub(crate) struct Options {
-    /// Логи
-    #[arg(required = true, value_name = "ЛОГ")]
+    #[arg(
+        required = true,
+        value_name = pick("ЛОГ", "LOG"),
+        value_hint = ValueHint::FilePath,
+        help_heading = help::arguments(),
+        help = pick("Логи", "Logs")
+    )]
     files: Vec<PathBuf>,
-    /// Показати кожну знахідку, а не лише підсумок
-    #[arg(long)]
+    #[arg(
+        long,
+        help_heading = help::result(),
+        help = pick(
+            "Показати кожну знахідку, а не лише підсумок",
+            "Show every finding, not only the summary"
+        )
+    )]
     list: bool,
-    /// Вивести результат у JSON; разом із --list – по об'єкту в рядку
-    #[arg(long)]
+    #[arg(
+        long,
+        help_heading = help::result(),
+        help = pick(
+            "Вивести результат у JSON; разом із --list – по об'єкту в рядку",
+            "Print the result as JSON; with --list one object per line"
+        )
+    )]
     json: bool,
     #[command(flatten)]
     filter: FilterOptions,

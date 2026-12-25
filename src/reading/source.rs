@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::bytes::Bytes;
-use crate::error::{Error, Result};
+use crate::error::{Action, Error, Result};
+use crate::language::tr;
 use crate::log::entry::Entry;
 use crate::log::filter::{Filter, is_after, is_before};
 use crate::log::record::{Layout, Records, next_record};
@@ -81,11 +82,12 @@ impl Read for Part<'_> {
 
 impl Source {
     pub(crate) fn open(path: &Path) -> Result<Self> {
-        let file = File::open(path).map_err(Error::file("відкрити", path))?;
-        let metadata = file.metadata().map_err(Error::file("відкрити", path))?;
+        let file = File::open(path).map_err(Error::file(Action::Open, path))?;
+        let metadata = file.metadata().map_err(Error::file(Action::Open, path))?;
         if !metadata.is_file() {
-            return Err(Error::Invalid(format!(
+            return Err(Error::Invalid(tr!(
                 "{} – не звичайний файл",
+                "{} is not a regular file",
                 path.display()
             )));
         }
@@ -106,9 +108,9 @@ impl Source {
         let mut beginning = source.reader()?.take(SAMPLE as u64);
         beginning
             .read_to_end(&mut sample)
-            .map_err(Error::file("прочитати", path))?;
+            .map_err(Error::file(Action::Read, path))?;
         drop(beginning);
-        check_is_text(&sample).map_err(Error::file("прочитати", path))?;
+        check_is_text(&sample).map_err(Error::file(Action::Read, path))?;
         source.layout = Layout::detect(&sample);
         Ok(source)
     }
@@ -267,7 +269,7 @@ impl Source {
             }
             let count = cutter
                 .read_from(input, CHUNK)
-                .map_err(Error::file("прочитати", &self.path))?;
+                .map_err(Error::file(Action::Read, &self.path))?;
             if count == 0 {
                 return Ok(cutter.rest());
             }
@@ -303,7 +305,7 @@ impl Source {
         if self.packing.is_none() {
             return Ok(Box::new(part(self.chosen_bytes()?)));
         }
-        unpack(part(0..self.size_at_opening())).map_err(Error::file("прочитати", &self.path))
+        unpack(part(0..self.size_at_opening())).map_err(Error::file(Action::Read, &self.path))
     }
 
     pub(crate) fn chosen_bytes(&self) -> Result<Range<u64>> {
@@ -326,13 +328,14 @@ impl Source {
     }
 
     pub(crate) fn check_unchanged(&self) -> Result<()> {
-        let now = fs::metadata(&self.path).map_err(Error::file("перевірити", &self.path))?;
+        let now = fs::metadata(&self.path).map_err(Error::file(Action::Examine, &self.path))?;
         let mark = |data: &Metadata| (data.ino(), data.len(), data.mtime(), data.mtime_nsec());
         if mark(&now) == mark(&self.metadata) {
             return Ok(());
         }
-        Err(Error::Invalid(format!(
+        Err(Error::Invalid(tr!(
             "{} змінився під час обробки, його не замінено; спершу виконайте ротацію лога",
+            "{} changed during the work, it is not replaced; rotate the log first",
             self.path.display()
         )))
     }

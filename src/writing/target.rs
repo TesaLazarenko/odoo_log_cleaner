@@ -5,7 +5,8 @@ use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use crate::error::{Error, Result};
+use crate::error::{Action, Error, Result};
+use crate::language::tr;
 use crate::reading::archive::Packing;
 use crate::reading::source::{FileId, Source};
 use crate::writing::draft::Draft;
@@ -22,7 +23,7 @@ impl<'a> Target<'a> {
     pub(crate) fn create(path: &Path, force: bool) -> Result<Self> {
         let packing = Packing::of_name(path);
         let path = replaceable(path, force)?;
-        let draft = Draft::beside(&path).map_err(Error::file("створити", &path))?;
+        let draft = Draft::beside(&path).map_err(Error::file(Action::Create, &path))?;
         Ok(Self {
             path,
             draft,
@@ -33,21 +34,24 @@ impl<'a> Target<'a> {
     }
 
     pub(crate) fn replace(source: &'a Source) -> Result<Self> {
-        let path = fs::canonicalize(&source.path).map_err(Error::file("знайти", &source.path))?;
+        let path =
+            fs::canonicalize(&source.path).map_err(Error::file(Action::Find, &source.path))?;
         let mut target = Self::create(&path, true)?;
         target.packing = source.packing;
         target.replaced = Some(source);
         let original = source.metadata();
         let (uid, gid) = (original.uid(), original.gid());
         let file = &target.draft.file;
-        let own = file.metadata().map_err(Error::file("перевірити", &path))?;
+        let own = file
+            .metadata()
+            .map_err(Error::file(Action::Examine, &path))?;
         if (own.uid(), own.gid()) != (uid, gid) {
             std::os::unix::fs::fchown(file, Some(uid), Some(gid))
-                .map_err(Error::file("зберегти власника файлу", &path))?;
+                .map_err(Error::file(Action::KeepOwner, &path))?;
         }
         let mode = fs::Permissions::from_mode(original.mode() & 0o7777);
         file.set_permissions(mode)
-            .map_err(Error::file("зберегти права", &path))?;
+            .map_err(Error::file(Action::KeepPermissions, &path))?;
         Ok(target)
     }
 
@@ -60,7 +64,7 @@ impl<'a> Target<'a> {
         self.is_empty &= data.is_empty();
         let file = &mut self.draft.file;
         file.write_all(data)
-            .map_err(Error::file("записати", &self.path))
+            .map_err(Error::file(Action::Write, &self.path))
     }
 
     pub(crate) fn finish(mut self) -> Result<()> {
@@ -68,17 +72,17 @@ impl<'a> Target<'a> {
             && let Some(packing) = self.packing
         {
             let nothing = packing.pack(&[]);
-            self.write(&nothing.map_err(Error::file("стиснути", &self.path))?)?;
+            self.write(&nothing.map_err(Error::file(Action::Compress, &self.path))?)?;
         }
         let file = &self.draft.file;
         file.sync_all()
-            .map_err(Error::file("записати", &self.path))?;
+            .map_err(Error::file(Action::Write, &self.path))?;
         if let Some(source) = self.replaced {
             source.check_unchanged()?;
         }
         self.draft
             .replace(&self.path)
-            .map_err(Error::file("створити", &self.path))
+            .map_err(Error::file(Action::Create, &self.path))
     }
 }
 
@@ -88,16 +92,18 @@ pub(crate) fn replaceable(path: &Path, force: bool) -> Result<PathBuf> {
         return Ok(path.to_owned());
     }
     let shown = path.display();
-    let file = fs::canonicalize(path).map_err(Error::file("знайти", path))?;
+    let file = fs::canonicalize(path).map_err(Error::file(Action::Find, path))?;
     let is_ordinary = file.metadata().is_ok_and(|data| data.is_file());
     if !is_ordinary {
-        return Err(Error::Invalid(format!(
-            "{shown} – не звичайний файл; для каналу чи пристрою є stream"
+        return Err(Error::Invalid(tr!(
+            "{shown} – не звичайний файл; для каналу чи пристрою є stream",
+            "{shown} is not a regular file; for a pipe or a device there is stream"
         )));
     }
     if !force {
-        return Err(Error::Invalid(format!(
-            "{shown} уже існує; щоб перезаписати, додайте --force"
+        return Err(Error::Invalid(tr!(
+            "{shown} уже існує; щоб перезаписати, додайте --force",
+            "{shown} already exists; to overwrite it, add --force"
         )));
     }
     Ok(file)

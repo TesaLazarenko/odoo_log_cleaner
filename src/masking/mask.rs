@@ -10,7 +10,8 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 use crate::bytes::{Bytes, hex_pair};
-use crate::error::{Error, Result};
+use crate::error::{Action, Error, Result};
+use crate::language::{pick, tr};
 use crate::masking::kind::{Kind, KindNames};
 use crate::masking::view::percent_code;
 use crate::writing::draft::Draft;
@@ -22,12 +23,21 @@ pub(crate) const LOGGED_SESSION_LENGTH: usize = 8;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Mode {
-    /// `[EMAIL:9c1f03ab72de]`: однакові значення мають однакову мітку
+    #[value(help = pick(
+        "[EMAIL:9c1f03ab72de]: однакові значення мають однакову мітку",
+        "[EMAIL:9c1f03ab72de]: equal values have equal labels"
+    ))]
     #[default]
     Label,
-    /// `[EMAIL]`: видно лише тип значення
+    #[value(help = pick(
+        "[EMAIL]: видно лише тип значення",
+        "[EMAIL]: only the kind of the value is seen"
+    ))]
     Redact,
-    /// Підставне значення тієї самої довжини
+    #[value(help = pick(
+        "Підставне значення тієї самої довжини",
+        "A made-up value of the same length"
+    ))]
     SameLength,
 }
 
@@ -39,12 +49,12 @@ impl Key {
         let mut bytes = [0; KEY_LENGTH];
         fs::File::open(path)
             .and_then(|mut file| file.read_exact(&mut bytes))
-            .map_err(Error::file("створити ключ із", path))?;
+            .map_err(Error::file(Action::MakeKeyFrom, path))?;
         Ok(Self(bytes))
     }
 
     pub(crate) fn read(path: &Path) -> Result<Self> {
-        let text = fs::read_to_string(path).map_err(Error::file("прочитати ключ", path))?;
+        let text = fs::read_to_string(path).map_err(Error::file(Action::ReadKey, path))?;
         let text = text.trim().as_bytes();
         let mut bytes = [0; KEY_LENGTH];
         for (index, byte) in bytes.iter_mut().enumerate() {
@@ -64,7 +74,7 @@ impl Key {
         match key.create(path) {
             Ok(()) => Ok(key),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => Self::read(path),
-            Err(error) => Err(Error::file("створити ключ", path)(error)),
+            Err(error) => Err(Error::file(Action::CreateKey, path)(error)),
         }
     }
 
@@ -99,8 +109,9 @@ impl Key {
 
     fn damaged(path: &Path) -> Error {
         let path = path.display();
-        Error::Invalid(format!(
-            "файл {path} не схожий на ключ: очікується 64 шістнадцяткові символи"
+        Error::Invalid(tr!(
+            "файл {path} не схожий на ключ: очікується 64 шістнадцяткові символи",
+            "the file {path} does not look like a key: 64 hexadecimal digits are expected"
         ))
     }
 }
@@ -133,7 +144,7 @@ pub(crate) struct Masker {
 impl Masker {
     pub(crate) fn new(mode: Mode, key: &Key, names: KindNames) -> Result<Self> {
         let state = Hmac::new_from_slice(&key.0)
-            .map_err(|_| Error::Invalid("непридатний ключ".to_owned()))?;
+            .map_err(|_| Error::Invalid(pick("непридатний ключ", "unusable key").to_owned()))?;
         Ok(Self { mode, state, names })
     }
 

@@ -9,7 +9,8 @@ use std::thread;
 use std::time::Instant;
 
 use crate::bytes::Bytes;
-use crate::error::{Error, Result};
+use crate::error::{Action, Error, Result};
+use crate::language::tr;
 use crate::log::record::{Format, Layout};
 use crate::masking::engine::Engine;
 use crate::reading::feed::{SILENCE, Tail};
@@ -185,7 +186,7 @@ impl Window {
 
     pub(crate) fn metadata(&self) -> Result<Metadata> {
         let metadata = self.file.metadata();
-        metadata.map_err(Error::file("перевірити", &self.path))
+        metadata.map_err(Error::file(Action::Examine, &self.path))
     }
 
     pub(crate) fn layout(&self) -> Layout {
@@ -321,7 +322,7 @@ impl Window {
         }
         if size > state.tail.end {
             let tail = Tail::before(&self.file, size);
-            state.tail = tail.map_err(Error::file("прочитати", &self.path))?;
+            state.tail = tail.map_err(Error::file(Action::Read, &self.path))?;
             state.last_growth = Instant::now();
             if !state.is_layout_certain {
                 self.detect_layout(state)?;
@@ -377,7 +378,10 @@ impl Window {
 
     fn mismatch(&self) -> Error {
         let path = self.path.display();
-        Error::Invalid(format!("{path}: не вдалося знайти початок запису"))
+        Error::Invalid(tr!(
+            "{path}: не вдалося знайти початок запису",
+            "{path}: cannot find the beginning of a record"
+        ))
     }
 }
 

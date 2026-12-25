@@ -7,11 +7,13 @@ mod stats;
 use std::io::Write;
 use std::path::PathBuf;
 
-use clap::Args;
+use clap::{Args, ValueHint};
 
 use super::{for_blocks, learn, open};
 use crate::cli::{ReadOptions, RuleOptions};
 use crate::error::Result;
+use crate::help;
+use crate::language::pick;
 use crate::log::filter::{Filter, FilterOptions};
 use crate::masking::engine::{Block, Engine};
 use crate::masking::mask::{Key, Mode};
@@ -20,14 +22,33 @@ use stats::Stats;
 
 #[derive(Debug, Args)]
 pub(crate) struct Options {
-    /// Логи
-    #[arg(required = true, value_name = "ЛОГ")]
+    #[arg(
+        required = true,
+        value_name = pick("ЛОГ", "LOG"),
+        value_hint = ValueHint::FilePath,
+        help_heading = help::arguments(),
+        help = pick("Логи", "Logs")
+    )]
     files: Vec<PathBuf>,
-    /// Скільки рядків показувати в кожній таблиці
-    #[arg(long, value_name = "N", default_value_t = 10)]
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = 10,
+        help_heading = help::result(),
+        help = pick(
+            "Скільки рядків показувати в кожній таблиці",
+            "How many lines to show in every table"
+        )
+    )]
     top: usize,
-    /// Вивести результат у JSON, по об'єкту на файл
-    #[arg(long)]
+    #[arg(
+        long,
+        help_heading = help::result(),
+        help = pick(
+            "Вивести результат у JSON, по об'єкту на файл",
+            "Print the result as JSON, one object per file"
+        )
+    )]
     json: bool,
     #[command(flatten)]
     filter: FilterOptions,

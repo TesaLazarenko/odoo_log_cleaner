@@ -7,7 +7,8 @@ use std::path::Path;
 use memchr::{memchr, memrchr};
 
 use crate::bytes::Bytes;
-use crate::error::{Error, Result};
+use crate::error::{Action, Error, Result};
+use crate::language::tr;
 use crate::log::record::{
     Format, Layout, RECORD_START_LIMIT, is_json_continued, next_record, starts_record,
 };
@@ -206,15 +207,16 @@ impl Text<'_> {
         let mut data = vec![0; size];
         self.file
             .read_exact_at(&mut data, from)
-            .map_err(Error::file("прочитати", self.path))?;
+            .map_err(Error::file(Action::Read, self.path))?;
         Ok(data)
     }
 }
 
 pub(crate) fn too_long(path: &Path) -> Error {
     let path = path.display();
-    Error::Invalid(format!(
-        "{path}: рядок довший за допустимий, лог не оброблено"
+    Error::Invalid(tr!(
+        "{path}: рядок довший за допустимий, лог не оброблено",
+        "{path}: a line is too long, the log is not processed"
     ))
 }
 

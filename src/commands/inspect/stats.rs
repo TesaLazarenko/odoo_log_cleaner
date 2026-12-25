@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::commands::grouped;
 use crate::error::Result;
+use crate::language::{pick, tr};
 use crate::log::access::Request;
 use crate::log::entry::{Entry, Topic};
 use crate::log::record::{Format, Layout, Records};
@@ -178,14 +179,23 @@ impl Stats {
             self.has_requests_before_odoo_20,
             self.has_requests_of_odoo_20,
         ) {
-            (Format::Plain, ..) => "довільний текст, записів Odoo не знайдено",
-            (Format::Json, ..) => "JSON-лог Odoo 20",
-            (Format::Text, true, false) => "текстовий лог Odoo 17–19",
-            (Format::Text, false, true) => "текстовий лог Odoo 20",
-            (Format::Text, true, true) => "текстові логи різних версій Odoo",
-            (Format::Text, false, false) => {
-                "текстовий лог Odoo, версію не визначено: немає запитів"
+            (Format::Plain, ..) => pick(
+                "довільний текст, записів Odoo не знайдено",
+                "plain text, no records of Odoo are found",
+            ),
+            (Format::Json, ..) => pick("JSON-лог Odoo 20", "JSON log of Odoo 20"),
+            (Format::Text, true, false) => {
+                pick("текстовий лог Odoo 17–19", "text log of Odoo 17–19")
             }
+            (Format::Text, false, true) => pick("текстовий лог Odoo 20", "text log of Odoo 20"),
+            (Format::Text, true, true) => pick(
+                "текстові логи різних версій Odoo",
+                "text logs of different versions of Odoo",
+            ),
+            (Format::Text, false, false) => pick(
+                "текстовий лог Odoo, версію не визначено: немає запитів",
+                "text log of Odoo, the version is unknown: there are no requests",
+            ),
         };
         match layout.prefix.title() {
             Some(prefix) => format!("{name}, {prefix}"),
@@ -198,31 +208,72 @@ impl Stats {
         writeln!(output, "{}", source.path.display())?;
         writeln!(
             output,
-            "  Формат:    {}",
-            self.describe_format(source.layout)
+            "{}",
+            tr!(
+                "  Формат:    {}",
+                "  Format:    {}",
+                self.describe_format(source.layout)
+            )
         )?;
         writeln!(
             output,
-            "  Розмір:    {} МіБ, записів {}",
-            grouped(megabytes),
-            grouped(self.records)
+            "{}",
+            tr!(
+                "  Розмір:    {} МіБ, записів {}",
+                "  Size:      {} MiB, records: {}",
+                grouped(megabytes),
+                grouped(self.records)
+            )
         )?;
         if self.records == 0 {
             return Ok(());
         }
-        writeln!(output, "  Період:    {} – {}", self.first, self.last)?;
-        writeln!(output, "  Бази:      {}", names(&self.databases, top))?;
-        writeln!(output, "  Процесів:  {}", self.processes.len())?;
+        writeln!(
+            output,
+            "{}",
+            tr!(
+                "  Період:    {} – {}",
+                "  Period:    {} – {}",
+                self.first,
+                self.last
+            )
+        )?;
+        writeln!(
+            output,
+            "{}",
+            tr!(
+                "  Бази:      {}",
+                "  Databases: {}",
+                names(&self.databases, top)
+            )
+        )?;
+        writeln!(
+            output,
+            "{}",
+            tr!("  Процесів:  {}", "  Processes: {}", self.processes.len())
+        )?;
         if !self.logins.is_empty() {
             let number = |name: &str| grouped(self.logins.get(name).copied().unwrap_or_default());
             let (good, bad) = (number("successful"), number("failed"));
-            writeln!(output, "  Входи:     успішних {good}, невдалих {bad}")?;
+            writeln!(
+                output,
+                "{}",
+                tr!(
+                    "  Входи:     успішних {good}, невдалих {bad}",
+                    "  Logins:    successful {good}, failed {bad}"
+                )
+            )?;
         }
-        table(output, "Рівні", &self.levels, usize::MAX)?;
-        table(output, "Вміст", &self.topics, usize::MAX)?;
-        table(output, "Логери", &self.loggers, top)?;
-        table(output, "Помилки", &self.errors, top)?;
-        table(output, "Коди відповіді", &self.statuses, usize::MAX)?;
+        table(output, pick("Рівні", "Levels"), &self.levels, usize::MAX)?;
+        table(output, pick("Вміст", "Content"), &self.topics, usize::MAX)?;
+        table(output, pick("Логери", "Loggers"), &self.loggers, top)?;
+        table(output, pick("Помилки", "Errors"), &self.errors, top)?;
+        table(
+            output,
+            pick("Коди відповіді", "Response codes"),
+            &self.statuses,
+            usize::MAX,
+        )?;
         self.print_routes(top, output)
     }
 
@@ -230,11 +281,17 @@ impl Stats {
         if self.routes.is_empty() {
             return Ok(());
         }
-        writeln!(output, "\nНайчастіші звернення")?;
+        writeln!(
+            output,
+            "{}",
+            tr!("\nНайчастіші звернення", "\nMost frequent requests")
+        )?;
         writeln!(
             output,
             "  {:>12} {:>10} {:>10}",
-            "кількість", "середнє, с", "найдовше"
+            pick("кількість", "count"),
+            pick("середнє, с", "mean, s"),
+            pick("найдовше", "longest")
         )?;
         for (name, route) in self.top_routes(top) {
             let shown = |seconds: Option<f64>| {
@@ -248,7 +305,11 @@ impl Stats {
         if self.slowest.is_empty() {
             return Ok(());
         }
-        writeln!(output, "\nНайповільніші запити, с")?;
+        writeln!(
+            output,
+            "{}",
+            tr!("\nНайповільніші запити, с", "\nSlowest requests, s")
+        )?;
         for (seconds, name) in self.slowest.iter().take(top) {
             writeln!(output, "  {seconds:>12.3}  {}", printable(name))?;
         }
@@ -325,7 +386,7 @@ fn names(counts: &Counts, top: usize) -> String {
     let rows = largest(counts, top);
     let names: Vec<String> = rows.iter().map(|(name, _)| printable(name)).collect();
     if names.is_empty() {
-        "не вказано".to_owned()
+        pick("не вказано", "not given").to_owned()
     } else {
         names.join(", ")
     }
@@ -347,9 +408,13 @@ fn table(output: &mut dyn Write, title: &str, counts: &Counts, top: usize) -> Re
     if counts.len() > top {
         writeln!(
             output,
-            "  {:>12}  ще {}",
-            "…",
-            grouped((counts.len() - top) as u64)
+            "{}",
+            tr!(
+                "  {:>12}  ще {}",
+                "  {:>12}  {} more",
+                "…",
+                grouped((counts.len() - top) as u64)
+            )
         )?;
     }
     Ok(())

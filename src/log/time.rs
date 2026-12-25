@@ -8,6 +8,7 @@ use jiff::tz::{TimeZone, TimeZoneDatabase};
 
 use crate::bytes::{Bytes, has_shape};
 use crate::error::{Error, Result};
+use crate::language::tr;
 use crate::log::record::STAMP_SHAPE;
 
 const DAY_START: &str = "0000-00-00 00:00:00,000";
@@ -72,8 +73,9 @@ pub(crate) enum Rounding {
 pub(crate) fn zone(name: &str) -> Result<TimeZone> {
     let found = TimeZone::get(name).or_else(|_| TimeZoneDatabase::bundled().get(name));
     found.map_err(|_| {
-        Error::Invalid(format!(
-            "невідома часова зона \"{name}\"; приклади: Europe/Kyiv, Europe/Warsaw, UTC"
+        Error::Invalid(tr!(
+            "невідома часова зона \"{name}\"; приклади: Europe/Kyiv, Europe/Warsaw, UTC",
+            "unknown time zone \"{name}\"; examples: Europe/Kyiv, Europe/Warsaw, UTC"
         ))
     })
 }

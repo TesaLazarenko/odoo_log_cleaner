@@ -13,7 +13,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::bytes::Bytes;
-use crate::error::{Error, Result};
+use crate::error::{Action, Error, Result};
+use crate::language::tr;
 use crate::reading::archive::unpack;
 use crate::reading::rotation::{History, neighbours};
 use crate::reading::source::{CHUNK, FileId};
@@ -42,7 +43,7 @@ pub(crate) struct Reading<'a> {
 
 impl Feed for Reading<'_> {
     fn next(&mut self) -> Result<Event> {
-        let chunk = read_chunk(&mut self.input).map_err(Error::file("прочитати", self.path))?;
+        let chunk = read_chunk(&mut self.input).map_err(Error::file(Action::Read, self.path))?;
         Ok(chunk.map_or(Event::End, Event::Data))
     }
 }
@@ -94,7 +95,7 @@ impl Feed for Pipe {
         match self.chunks.recv_timeout(SILENCE) {
             Ok(chunk) => chunk
                 .map(Event::Data)
-                .map_err(Error::file("прочитати", &self.path)),
+                .map_err(Error::file(Action::Read, &self.path)),
             Err(RecvTimeoutError::Timeout) => Ok(Event::Silence),
             Err(RecvTimeoutError::Disconnected) => Ok(Event::End),
         }
@@ -148,8 +149,8 @@ pub(crate) struct Follower {
 impl Follower {
     /// Starts reading the opened log from the offset; the path may already lead to another file.
     pub(crate) fn new(path: &Path, file: File, offset: u64) -> Result<Self> {
-        let tail = Tail::before(&file, offset).map_err(Error::file("прочитати", path))?;
-        let history = History::before(&file, offset).map_err(Error::file("прочитати", path))?;
+        let tail = Tail::before(&file, offset).map_err(Error::file(Action::Read, path))?;
+        let history = History::before(&file, offset).map_err(Error::file(Action::Read, path))?;
         Ok(Self {
             path: path.to_owned(),
             file,
@@ -191,7 +192,7 @@ impl Follower {
 
     fn continue_after_truncation(&mut self) -> Result<Option<Event>> {
         let same = self.file.try_clone();
-        let same = same.map_err(Error::file("відкрити", &self.path))?;
+        let same = same.map_err(Error::file(Action::Open, &self.path))?;
         if let Some(copy) = self.find_copy_made_before_truncation() {
             self.file = copy;
             self.successors.push_front(Successor {
@@ -201,9 +202,14 @@ impl Follower {
             return Ok(None);
         }
         eprintln!(
-            "Увага: {} обрізано, а його копії поруч немає. Записи, зроблені просто перед цим, \
-            могли загубитися.",
-            self.path.display()
+            "{}",
+            tr!(
+                "Увага: {} обрізано, а його копії поруч немає. Записи, зроблені просто перед \
+                цим, могли загубитися.",
+                "Warning: {} was truncated, and there is no copy next to it. The records made \
+                just before that may be lost.",
+                self.path.display()
+            )
         );
         Ok(Some(self.pass_to(same)))
     }
@@ -241,7 +247,7 @@ impl Feed for Follower {
                     ready_at: Instant::now() + FAREWELL,
                 });
             }
-            let chunk = self.read().map_err(Error::file("прочитати", &self.path))?;
+            let chunk = self.read().map_err(Error::file(Action::Read, &self.path))?;
             let is_from_the_same_text = self.tail.is_in(&self.file);
             if !is_from_the_same_text {
                 match self.continue_after_truncation()? {

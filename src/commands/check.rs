@@ -3,13 +3,15 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use clap::Args;
+use clap::{Args, ValueHint};
 
 use super::report::{BlockPlaces, Report, Style, places};
 use super::{Outcome, for_blocks, learn, open, open_log};
 use crate::bytes::Bytes;
 use crate::cli::{ReadOptions, RuleOptions};
 use crate::error::{Error, Result};
+use crate::help;
+use crate::language::{pick, tr};
 use crate::log::filter::Filter;
 use crate::masking::engine::{Block, Engine, Finding};
 use crate::masking::known::Collector;
@@ -20,17 +22,42 @@ const COMPARED_SIZE: u64 = 1 << 20;
 
 #[derive(Debug, Args)]
 pub(crate) struct Options {
-    /// Очищені логи
-    #[arg(required = true, value_name = "ЛОГ")]
+    #[arg(
+        required = true,
+        value_name = pick("ЛОГ", "LOG"),
+        value_hint = ValueHint::FilePath,
+        help_heading = help::arguments(),
+        help = pick("Очищені логи", "Cleaned logs")
+    )]
     files: Vec<PathBuf>,
-    /// Оригінал: перевірити, що знайдені в ньому значення зникли
-    #[arg(long, value_name = "ОРИГІНАЛ")]
+    #[arg(
+        long,
+        value_name = pick("ОРИГІНАЛ", "ORIGINAL"),
+        value_hint = ValueHint::FilePath,
+        help_heading = help::result(),
+        help = pick(
+            "Оригінал: перевірити, що знайдені в ньому значення зникли",
+            "The original: check that the values found in it are gone"
+        )
+    )]
     against: Option<PathBuf>,
-    /// Показати кожну знахідку, а не лише підсумок
-    #[arg(long)]
+    #[arg(
+        long,
+        help_heading = help::result(),
+        help = pick(
+            "Показати кожну знахідку, а не лише підсумок",
+            "Show every finding, not only the summary"
+        )
+    )]
     list: bool,
-    /// Вивести результат у JSON; разом із --list – по об'єкту в рядку
-    #[arg(long)]
+    #[arg(
+        long,
+        help_heading = help::result(),
+        help = pick(
+            "Вивести результат у JSON; разом із --list – по об'єкту в рядку",
+            "Print the result as JSON; with --list one object per line"
+        )
+    )]
     json: bool,
     #[command(flatten)]
     rules: RuleOptions,
@@ -58,7 +85,11 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<Outcome> 
     };
     let [source] = sources.as_slice() else {
         return Err(Error::Invalid(
-            "із --against можна перевірити лише один лог".to_owned(),
+            pick(
+                "із --against можна перевірити лише один лог",
+                "with --against only one log can be checked",
+            )
+            .to_owned(),
         ));
     };
     let original = open_log(original, &options.read, &Filter::default())?;
@@ -166,7 +197,13 @@ fn all_values(engine: &Engine, original: &Source, threads: usize) -> Result<Coll
         Ok(())
     })?;
     if all.is_full {
-        eprintln!("Увага: різних значень в оригіналі забагато, перевірено лише частину.");
+        eprintln!(
+            "{}",
+            tr!(
+                "Увага: різних значень в оригіналі забагато, перевірено лише частину.",
+                "Warning: the original has too many different values, only a part was checked."
+            )
+        );
     }
     Ok(all)
 }

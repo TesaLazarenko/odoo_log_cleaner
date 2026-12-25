@@ -3,12 +3,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use clap::Args;
+use clap::{Args, ValueHint};
 
 use super::{Summary, clean_blocks, grouped, key, learn, open};
 use crate::cli::{ReadOptions, RuleOptions, choose_mode};
 use crate::config::Settings;
-use crate::error::{Error, Result};
+use crate::error::{Action, Error, Result};
+use crate::help;
+use crate::language::{pick, tr};
 use crate::log::filter::{Filter, FilterOptions};
 use crate::masking::engine::Engine;
 use crate::masking::mask::Mode;
@@ -18,26 +20,82 @@ use crate::writing::target::{Target, is_same_file, replaceable};
 
 #[derive(Debug, Args)]
 pub(crate) struct Options {
-    /// Логи; кілька файлів обробляються разом, з однаковими мітками
-    #[arg(required = true, value_name = "ЛОГ")]
+    #[arg(
+        required = true,
+        value_name = pick("ЛОГ", "LOG"),
+        value_hint = ValueHint::FilePath,
+        help_heading = help::arguments(),
+        help = pick(
+            "Логи; кілька файлів обробляються разом, з однаковими мітками",
+            "Logs; several files are processed together, with the same labels"
+        )
+    )]
     files: Vec<PathBuf>,
-    /// Куди записати результат; для кількох логів – папка. Назва на .gz або .zst – стиснути
-    #[arg(short, long, value_name = "ШЛЯХ", required_unless_present = "in_place")]
+    #[arg(
+        short,
+        long,
+        value_name = pick("ШЛЯХ", "PATH"),
+        required_unless_present = "in_place",
+        help_heading = help::result(),
+        help = pick(
+            "Куди записати результат; для кількох логів – папка. Назва на .gz або .zst – \
+            стиснути",
+            "Where to write the result; a folder for several logs. A name with .gz or .zst \
+            means to compress"
+        )
+    )]
     output: Option<PathBuf>,
-    /// Замінити оригінал; разом із відбором записів потребує --force
-    #[arg(long, conflicts_with = "output")]
+    #[arg(
+        long,
+        conflicts_with = "output",
+        help_heading = help::result(),
+        help = pick(
+            "Замінити оригінал; разом із відбором записів потребує --force",
+            "Replace the original; together with a selection of records it needs --force"
+        )
+    )]
     in_place: bool,
-    /// Перезаписати наявний файл; із --in-place і відбором – лишити в лозі тільки відібране
-    #[arg(long)]
+    #[arg(
+        long,
+        help_heading = help::result(),
+        help = pick(
+            "Перезаписати наявний файл; із --in-place і відбором – лишити в лозі тільки \
+            відібране",
+            "Overwrite an existing file; with --in-place and a selection, keep only the \
+            selected records in the log"
+        )
+    )]
     force: bool,
-    /// Чим замінювати значення; типово label
-    #[arg(long, value_enum, value_name = "РЕЖИМ")]
+    #[arg(
+        long,
+        value_enum,
+        value_name = pick("РЕЖИМ", "MODE"),
+        help_heading = help::masking(),
+        help = pick(
+            "Чим замінювати значення; типово label",
+            "What to replace values with; label by default"
+        )
+    )]
     mode: Option<Mode>,
-    /// Файл із ключем міток; якщо його немає, буде створено
-    #[arg(long, value_name = "ФАЙЛ")]
+    #[arg(
+        long,
+        value_name = pick("ФАЙЛ", "FILE"),
+        value_hint = ValueHint::FilePath,
+        help_heading = help::masking(),
+        help = pick(
+            "Файл із ключем міток; якщо його немає, буде створено",
+            "File with the key of the labels; created if it does not exist"
+        )
+    )]
     key_file: Option<PathBuf>,
-    /// Швидше, але без пошуку вже знайдених секретів в інших місцях лога
-    #[arg(long)]
+    #[arg(
+        long,
+        help_heading = help::masking(),
+        help = pick(
+            "Швидше, але без пошуку вже знайдених секретів в інших місцях лога",
+            "Faster, but known secrets are not searched for in other places of the log"
+        )
+    )]
     one_pass: bool,
     #[command(flatten)]
     filter: FilterOptions,
@@ -52,9 +110,14 @@ pub(crate) fn run(options: &Options) -> Result<()> {
     let filter = Filter::new(&options.filter, settings.zone.as_ref())?;
     if options.in_place && !filter.is_empty() && !options.force {
         return Err(Error::Invalid(
-            "--in-place із відбором видалить з оригіналу всі інші записи; якщо це потрібно, \
-            додайте --force, а якщо ні – запишіть результат в інший файл через -o"
-                .to_owned(),
+            pick(
+                "--in-place із відбором видалить з оригіналу всі інші записи; якщо це потрібно, \
+                додайте --force, а якщо ні – запишіть результат в інший файл через -o",
+                "--in-place with a selection will delete all other records from the original; \
+                if you want this, add --force, and if not, write the result to another file \
+                with -o",
+            )
+            .to_owned(),
         ));
     }
     let period = filter.period();
@@ -70,7 +133,13 @@ pub(crate) fn run(options: &Options) -> Result<()> {
     let threads = options.read.threads();
     remove_on_signals();
     if let Some(period) = period {
-        eprintln!("Записи за час (UTC): {period}");
+        eprintln!(
+            "{}",
+            tr!(
+                "Записи за час (UTC): {period}",
+                "Records of the period (UTC): {period}"
+            )
+        );
     }
     if !options.one_pass {
         learn(&mut engine, &sources, threads)?;
@@ -93,15 +162,25 @@ fn refuse_own_files(output: &Output, options: &Options, settings: &Settings) -> 
         return Ok(());
     };
     let own = [
-        (options.key_file.as_deref(), "ключ міток"),
-        (settings.path.as_deref(), "файл налаштувань"),
-        (options.rules.known_values(), "список значень"),
+        (
+            options.key_file.as_deref(),
+            pick("ключ міток", "the key of the labels"),
+        ),
+        (
+            settings.path.as_deref(),
+            pick("файл налаштувань", "the settings file"),
+        ),
+        (
+            options.rules.known_values(),
+            pick("список значень", "the list of values"),
+        ),
     ];
     for (path, title) in own {
         if path.is_some_and(|path| is_same_file(output, path)) {
             let output = output.display();
-            return Err(Error::Invalid(format!(
-                "{output} – це {title}; оберіть іншу назву для результату"
+            return Err(Error::Invalid(tr!(
+                "{output} – це {title}; оберіть іншу назву для результату",
+                "{output} is {title}; choose another name for the result"
             )));
         }
     }
@@ -124,8 +203,9 @@ fn outputs(options: &Options) -> Result<Vec<Output>> {
     };
     if options.files.len() > 1 && !output.is_dir() {
         let output = output.display();
-        return Err(Error::Invalid(format!(
-            "{output} має бути наявною папкою: логів кілька"
+        return Err(Error::Invalid(tr!(
+            "{output} має бути наявною папкою: логів кілька",
+            "{output} must be an existing folder: there are several logs"
         )));
     }
     let mut paths: Vec<PathBuf> = Vec::with_capacity(options.files.len());
@@ -138,23 +218,26 @@ fn outputs(options: &Options) -> Result<Vec<Output>> {
         };
         if options.files.iter().any(|file| is_same_file(&path, file)) {
             let path = path.display();
-            return Err(Error::Invalid(format!(
-                "{path} – оригінал; щоб замінити його, є --in-place"
+            return Err(Error::Invalid(tr!(
+                "{path} – оригінал; щоб замінити його, є --in-place",
+                "{path} is the original; to replace it, there is --in-place"
             )));
         }
         if path.is_symlink() {
-            fs::canonicalize(&path).map_err(Error::file("знайти", &path))?;
+            fs::canonicalize(&path).map_err(Error::file(Action::Find, &path))?;
         }
         if paths.contains(&path) {
             let path = path.display();
-            return Err(Error::Invalid(format!(
-                "кілька логів мають однакову назву: {path}"
+            return Err(Error::Invalid(tr!(
+                "кілька логів мають однакову назву: {path}",
+                "several logs have the same name: {path}"
             )));
         }
         if let Some(other) = paths.iter().find(|other| leads_to(&path, other)) {
             let (path, other) = (path.display(), other.display());
-            return Err(Error::Invalid(format!(
-                "{path} і {other} ведуть до одного файлу"
+            return Err(Error::Invalid(tr!(
+                "{path} і {other} ведуть до одного файлу",
+                "{path} and {other} lead to the same file"
             )));
         }
         replaceable(&path, options.force)?;
@@ -184,10 +267,14 @@ fn clean(
 fn report(engine: &Engine, path: &Path, summary: &Summary) {
     let total = summary.masked_by_kind.values().sum();
     eprintln!(
-        "{}: записів {}, замасковано значень {}",
-        path.display(),
-        grouped(summary.records),
-        grouped(total)
+        "{}",
+        tr!(
+            "{}: записів {}, замасковано значень {}",
+            "{}: records: {}, masked values: {}",
+            path.display(),
+            grouped(summary.records),
+            grouped(total)
+        )
     );
     for (kind, count) in &summary.masked_by_kind {
         eprintln!(

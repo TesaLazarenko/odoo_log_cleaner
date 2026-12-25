@@ -9,11 +9,14 @@ mod commands;
 mod config;
 mod detect;
 mod error;
+mod help;
+mod language;
 mod log;
 mod masking;
 #[cfg(target_os = "linux")]
 mod mounting;
 mod reading;
+mod usage;
 mod writing;
 
 pub use cli::run;

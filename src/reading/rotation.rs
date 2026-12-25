@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::bytes::Bytes;
+use crate::language::tr;
 use crate::log::entry::Entry;
 use crate::log::record::{Format, Layout, Records};
 use crate::log::time;
@@ -92,8 +93,13 @@ impl History {
         for log in packed {
             let path = log.path.display();
             eprintln!(
-                "Увага: {path} уже стиснено, його записів тут не буде. Очистьте його окремо: \
-                olc clean {path} -o <файл>"
+                "{}",
+                tr!(
+                    "Увага: {path} уже стиснено, його записів тут не буде. Очистьте його \
+                    окремо: olc clean {path} -o <файл>",
+                    "Warning: {path} is already compressed, its records will not be here. Clean \
+                    it separately: olc clean {path} -o <file>"
+                )
             );
             self.beginnings.push(log.beginning);
         }

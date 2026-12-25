@@ -1,0 +1,376 @@
+# olc user guide
+
+[Українською](USER_GUIDE.md)
+
+`olc` removes passwords, tokens, card numbers, contacts and other sensitive data from logs of
+Odoo 17–20. After that you can give a log to a developer, a support team or a contractor. Everything
+happens on your computer: the program does not use the network.
+
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [Which command to choose](#which-command-to-choose)
+- [Clean a log to share it](#clean-a-log-to-share-it)
+- [Read a log without creating a file](#read-a-log-without-creating-a-file)
+- [Open a big log as a file](#open-a-big-log-as-a-file)
+- [Select the records you need](#select-the-records-you-need)
+- [What is masked](#what-is-masked)
+- [Find a person in a masked log](#find-a-person-in-a-masked-log)
+- [Add your own rules](#add-your-own-rules)
+- [Use in scripts](#use-in-scripts)
+- [If something is wrong](#if-something-is-wrong)
+
+## Installation
+
+The program is built from source. You need [rustup](https://rustup.rs) and a C compiler (`gcc` or
+`clang`). In the folder of the project run:
+
+```bash
+cargo install --path .
+```
+
+After that the command `olc` is available in the terminal. `olc --help` tells which command to use,
+and `olc clean --help` shows examples of one command. `-h` gives a short list of options.
+
+**Language.** The program speaks Ukrainian by default. Choose English for one command with
+`--lang en`, or for all of them with a variable:
+
+```bash
+echo 'export OLC_LANG=en' >> ~/.bashrc
+```
+
+The language changes the help, messages and reports, including the texts in `inspect --json`. Masks
+and the log itself do not depend on it.
+
+**Completion with Tab.** Run the command for your shell once and open a new terminal:
+
+```bash
+mkdir -p ~/.local/share/bash-completion/completions && olc completions bash > ~/.local/share/bash-completion/completions/olc
+```
+
+```bash
+mkdir -p ~/.zfunc && olc completions zsh > ~/.zfunc/_olc
+```
+
+```bash
+mkdir -p ~/.config/fish/completions && olc completions fish > ~/.config/fish/completions/olc.fish
+```
+
+`bash` needs the package `bash-completion`. For `zsh`, `~/.zshrc` must have the line
+`fpath=(~/.zfunc $fpath)` before `autoload -Uz compinit && compinit`. Repeat the command after an
+update of the program.
+
+## Quick start
+
+```bash
+olc scan odoo.log                      # 1. what the log has
+olc clean odoo.log -o clean.log        # 2. create a masked file
+olc check clean.log --against odoo.log # 3. check it
+```
+
+Then look through `clean.log` yourself, and only then share it. `check` uses the same rules as
+`clean`, so it does not notice what the rules do not know: for example, the name of a customer in the
+middle of a text.
+
+A line before and after:
+
+```text
+… res_users: Login successful for db:odoo17 login:anna.koval@acme.example from 198.51.100.137
+… res_users: Login successful for db:odoo17 login:[EMAIL:9139092c8223] from 249.67.79.63
+```
+
+The original does not change unless you add `--in-place`.
+
+## Which command to choose
+
+| What you need | Command |
+|---|---|
+| Understand the log: period, errors, requests, logins | `olc inspect odoo.log` |
+| See which secrets the log has and in which lines | `olc scan odoo.log` |
+| Get a masked file | `olc clean odoo.log -o clean.log` |
+| Check the finished file | `olc check clean.log` |
+| Read a log masked, also a live one | `olc stream odoo.log` |
+| Open a huge log without a copy on the disk | `olc mount odoo.log ./view` |
+| Find out which label stands for a value | `olc label email --key-file key` |
+| Try the rules on an example | `olc rules test` |
+
+`inspect` and `scan` change nothing and do not show the secrets themselves.
+
+## Clean a log to share it
+
+```bash
+olc clean odoo.log -o clean.log
+```
+
+This is the most thorough way: the log is read twice. If a token stood once in the field
+`access_token`, the program hides it in all other places too.
+
+**Several logs.** Give an existing folder. Equal values get equal labels in all files:
+
+```bash
+mkdir cleaned
+olc clean odoo.log odoo.log.1 odoo.log.2.gz -o cleaned
+```
+
+**Archives.** `.gz` and `.zst` are read without unpacking. To compress the result, give it such a name:
+
+```bash
+olc clean odoo.log.2.gz -o clean.log.gz
+```
+
+**Replace the original.** It cannot be restored after that:
+
+```bash
+olc clean odoo.log.1 --in-place
+```
+
+This does not suit a log that Odoo is still writing: if the file changes during the work, the program
+refuses to replace it. Rotate the log first.
+
+If `--in-place` is given together with a [selection](#select-the-records-you-need), the other records
+disappear from the original forever. So the program asks to confirm this with `--force`.
+
+**What to replace values with** is set by `--mode`:
+
+| Mode | Instead of `anna.koval@acme.example` | When to choose |
+|---|---|---|
+| `label` (default) | `[EMAIL:9139092c8223]` | you need to see which records are about the same person or token |
+| `redact` | `[EMAIL]` | you need the most privacy |
+| `same-length` | `ypgk.epfsm@olsk.ocusslh` | the length of lines matters |
+
+Check a file of the mode `same-length` only with `--against`: made-up values look like real ones, so an
+ordinary `check` takes them for secrets.
+
+## Read a log without creating a file
+
+```bash
+olc stream odoo.log | less                # a file or an archive
+olc stream --follow --since 5m odoo.log   # a live log, beginning with the last 5 minutes
+docker logs -f odoo 2>&1 | olc stream     # the output of another program
+```
+
+- `--follow` waits for new records and follows rotation, even if there were several of them while the
+  output was paused. To stop: Ctrl+C.
+- The last record appears after the next one or after 0.2 s of silence.
+- A secret is hidden everywhere only after the program has first recognised it. To hide the earlier
+  places too, add `--two-pass` for a file.
+
+To share a log with others, `clean` is better.
+
+## Open a big log as a file
+
+`mount` makes a folder where the log is already masked. Any program can open it, and it takes no space
+on the disk:
+
+```bash
+olc mount odoo.log ./view
+less ./view/odoo.log
+olc unmount ./view
+```
+
+- The folder must be empty. If it does not exist, the program creates it.
+- Values are replaced with made-up ones of the same length, so the size of the file does not change.
+- A live log grows together with the original. An unfinished line is not seen until it is complete.
+- `--two-pass` hides more, but reads the whole log first. Without it a secret named in one place of the
+  log may stay open in another; the program warns about this.
+- A token becomes another token, without labels `[TOKEN:…]`. To see the change, compare a line with the
+  original.
+- You can give several logs: `olc mount odoo.log odoo.log.1 ./view`.
+
+**You need** Linux, the device `/dev/fuse` and the package `fuse3`. Archives do not open this way, use
+`stream` for them.
+
+**This view is for yourself.** The original stays where it is, and only the one who made the folder can
+see it.
+
+## Select the records you need
+
+The less data you share, the lower the risk. The selection works in `inspect`, `scan`, `clean` and
+`stream`.
+
+**A log of a period.** For example, of November in the time of Kyiv:
+
+```bash
+olc clean odoo.log -o november.log --since 2026-11-01 --until 2026-11-30 --tz Europe/Kyiv
+```
+
+`november.log` will have only the records of these days, all masked. Both days are included completely.
+The original stays whole. The program collects secrets from the whole log: if a token was named in
+October and stands without an explanation in November, it is hidden too.
+
+**Other examples:**
+
+```bash
+olc clean odoo.log -o part.log --since "2026-12-22 16:00" --until "2026-12-22 17:00"
+olc stream --level error --db shop odoo.log
+olc stream --only http,payment --grep "webhook" odoo.log
+```
+
+| Option | What it keeps |
+|---|---|
+| `--since`, `--until` | records by time: `"2026-12-22 16:05"`, `16:05` (today), `15m`, `2h`, `3d` ago |
+| `--tz` | the zone for `--since` and `--until`: `Europe/Kyiv`, `Europe/Warsaw`; UTC by default |
+| `--level` | this level and more serious ones: `debug`, `info`, `warning`, `error`, `critical` |
+| `--db` | records of these databases |
+| `--logger` | records of these loggers and their parts: `odoo.addons.sale` |
+| `--pid` | records of these processes |
+| `--only` | records on a topic: `http`, `sql`, `rpc`, `mail`, `payment` |
+| `--grep` | records that match a regular expression |
+
+- **Without `--tz` the time is in UTC**, as Odoo writes it. With `--tz` it is local time, and daylight
+  saving is taken into account. To avoid typing the zone, add it to [`olc.toml`](#add-your-own-rules).
+- **The time in the records stays in UTC.** So November in Kyiv begins in the log at
+  `2026-10-31 22:00`.
+- Several values are separated by commas. If there are several options, a record must match all of them.
+- A record stays whole, together with its traceback.
+- A period is found also in a log glued from several ones. For this the program looks at the time of all
+  records.
+- `--grep` searches the masked text, so it cannot find a password or an email. Search for a label or for
+  the words nearby.
+
+## What is masked
+
+| Kind | What it is | Mask |
+|---|---|---|
+| `password` | passwords and their hashes, PIN codes, one-time codes, SMTP authorisation, private keys | `[PASSWORD]` |
+| `card` | card numbers | `[CARD]` |
+| `token` | API keys, JWT, OAuth, tokens in links, webhooks, cookies, long random strings | `[TOKEN:…]` |
+| `session` | session identifiers | `[SESSION:…]` |
+| `iban` | bank accounts | `[IBAN:…]` |
+| `identity` | documents, tax numbers and birthdays, only in fields with a known name | `[IDENTITY:…]` |
+| `email` | email addresses | `[EMAIL:…]` |
+| `phone` | phone numbers | `[PHONE:…]` |
+| `login` | logins that do not look like an email | `[LOGIN:…]` |
+| `name`, `address` | names and addresses, only in fields with a known name and in table rows from PostgreSQL errors | `[NAME:…]`, `[ADDRESS:…]` |
+| `ip` | IP addresses, except local ones | a made-up address |
+
+**The label** after the colon is the same for equal values. It shows that several records are about one
+person, but not who it is. Passwords and cards have no labels: otherwise one could see that two users
+have the same password.
+
+**The program does not recognise:**
+
+- names, addresses, companies and contract numbers in free text;
+- fields of your own modules, if their name does not look like `password`, `token`, `secret` and so on;
+- short tokens, up to 20 characters, without a known name nearby;
+- passport and tax numbers without the name of a field nearby;
+- phone numbers without the name of a field that are not written with `+`.
+
+For these there are [your own rules](#add-your-own-rules).
+
+## Find a person in a masked log
+
+A customer reports an error, and the log has a label instead of the address. To find out which one, keep
+the key while cleaning:
+
+```bash
+olc clean odoo.log -o clean.log --key-file key   # if there is no file key, the program creates it
+olc label email --key-file key                   # type the address, Enter, then Ctrl+D
+grep -F '[EMAIL:9139092c8223]' clean.log         # put the label you got here
+```
+
+- Instead of `email` there can be `phone`, `login`, `name`, `address`, `token`, `session`, `iban`,
+  `identity`, `ip` or your own kind.
+- Capital letters in an email and spaces in a phone number do not change the label.
+- With the same key the labels are equal in logs of different days too. Without `--key-file` the key is
+  new every time.
+- It works only for the mode `label`.
+
+> **Do not share the key together with the log.** With it one can try, for example, all phone numbers and
+> find out whose label it is.
+
+## Add your own rules
+
+Create a file `olc.toml` in the folder where you start the program, or give its path with `--config`.
+When the program takes the file from the current folder, it says so: `Settings: olc.toml of the current
+folder.`
+
+```toml
+mode = "label"                       # the default mode
+tz = "Europe/Kyiv"                   # the time zone for --since and --until
+disable = ["ip"]                     # do not mask this kind
+allow = ["support@company.example"]  # do not mask these values
+
+[[rule]]                             # a field of your module
+kind = "token"
+field = "x_partner_secret"
+
+[[rule]]                             # your own format of numbers
+kind = "customer"
+pattern = 'CUST-\d{8}'
+```
+
+- `field` is the full name of the field, capital and small letters are the same.
+- `pattern` is a regular expression. If it has brackets, only the text in the first ones is hidden.
+- `kind` is a kind from the table above or your own name in small Latin letters (digits and `_` are
+  allowed, but not at the beginning). It becomes the mask: `[CUSTOMER:…]`.
+- One rule must have either `field` or `pattern`.
+
+**Try the rules on an example** with made-up values:
+
+```bash
+echo "{'x_partner_secret': 'abc'} CUST-12345678" | olc rules test
+```
+
+```text
+{'x_partner_secret': '[TOKEN:4a73a93b0442]'} [CUSTOMER:066d6546b55f]
+
+token: custom/field, from byte 22, length 3
+customer: custom/pattern, from byte 28, length 13
+```
+
+If the settings file is not in the current folder, the option goes before `test`:
+`olc rules --config path/olc.toml test`.
+
+**A list of values that must be hidden**, such as names of customers, is an ordinary text file, one value
+per line:
+
+```bash
+olc clean odoo.log -o clean.log --known-values names.txt
+```
+
+Such values become `[CUSTOM:…]` everywhere, also in the name of the database and of the container at the
+beginning of a record. The match must be exact: `John Smith` does not hide `JOHN SMITH` or `Smith, John`,
+so add the forms you need as separate lines. The file must be in UTF-8. It has personal data, do not share
+it with the log.
+
+## Use in scripts
+
+| Exit code | What it means |
+|---|---|
+| `0` | success; for `scan` and `check`, no secrets are found |
+| `1` | `scan` or `check` found secrets |
+| `2` | an error; for `scan` and `check` also when their output is cut off, for example by `head` |
+
+```bash
+olc clean odoo.log.1 -o clean.log --force &&
+  olc check clean.log --against odoo.log.1 &&
+  echo "The file is ready"
+```
+
+`inspect`, `scan` and `check` with `--json` print the result for other programs. `scan --list` and
+`check --list` show every finding with its line, not only the summary.
+
+## If something is wrong
+
+| What you see | What to do |
+|---|---|
+| `… already exists; to overwrite it, add --force` | choose another name or add `--force` |
+| `--in-place with a selection will delete all other records from the original` | write the result to another file with `-o`; if you do not need the other records, add `--force` |
+| `… is the key of the labels`, `… is the settings file` or `… is the list of values` | `-o` has a file that the program itself needs; choose another name |
+| `… is not a regular file` | `-o` has a pipe or a device; for them there is `stream` |
+| `this is an archive …` or `this is not a text in UTF-8` | the program reads only text, `.gz` and `.zst`; unpack the archive or convert the file first |
+| `… must be an existing folder: there are several logs` | create a folder and give it in `-o` |
+| `no records of Odoo are found, and only they can be selected` | this is not a log of Odoo or its format is unusual; try `--format text` or `--format json` |
+| The selection shows nothing | check the time (without `--tz` it is in UTC) and the name of the database; `olc inspect odoo.log` shows them |
+| `… changed during the work, it is not replaced` | Odoo is still writing this log; rotate it first |
+| `… is already compressed, its records will not be here` | one of the logs was compressed while `stream --follow` was paused; clean it separately with `clean` |
+| `there is no /dev/fuse` | for `mount` in a container this device is allowed on the host; without it there are `stream` and `clean` |
+| `fusermount3 is not found` | install the package `fuse3` |
+| `… is still in use` from `unmount` | close the programs that read the log and leave this folder in the terminal |
+| `unknown time zone` | write the full name: `Europe/Kyiv`, not `Kyiv` |
+| `OLC_LANG=…: невідома мова … (unknown language …)` | the variable `OLC_LANG` can be `uk` or `en` |
+| `unknown field` in `olc.toml` | a mistake in the name of a setting; allowed are `mode`, `tz`, `disable`, `allow`, `rule` |
+| `cannot read olc.toml` | the file in the current folder is not available; correct its permissions or link, delete it or start the program from another folder |
+| `the list of values must be a text in UTF-8` | save the file for `--known-values` in UTF-8 |
+| A secret is still open | add a [rule](#add-your-own-rules) for the field or the format and clean the log again |
+| Too much is hidden | `olc rules test` names the reason; add the value to `allow` or turn the kind off in `disable` |

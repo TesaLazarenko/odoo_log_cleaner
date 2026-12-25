@@ -15,7 +15,8 @@ use fuser::{
     ReplyEmpty, ReplyEntry, ReplyOpen, Request,
 };
 
-use crate::error::{Error, Result};
+use crate::error::{Action, Error, Result};
+use crate::language::tr;
 use crate::log::record::{Format, Layout};
 use crate::masking::engine::Engine;
 use crate::mounting::window::Window;
@@ -80,7 +81,7 @@ impl Folder {
     }
 
     fn current(&self, log: &Log) -> Result<u64> {
-        let metadata = fs::metadata(&log.path).map_err(Error::file("відкрити", &log.path))?;
+        let metadata = fs::metadata(&log.path).map_err(Error::file(Action::Open, &log.path))?;
         let mut nodes = lock(&self.nodes);
         let number = nodes.current.get(&log.name).copied();
         let old = number.and_then(|number| Some((number, nodes.files.get(&number)?)));
@@ -164,7 +165,7 @@ impl Folder {
         let is_missing = matches!(&error, Error::File { source, .. }
             if source.kind() == io::ErrorKind::NotFound);
         if self.prints_errors && !is_missing {
-            eprintln!("Помилка: {error}");
+            eprintln!("{}", tr!("Помилка: {error}", "Error: {error}"));
         }
         match error {
             Error::File { source, .. } => source.into(),
@@ -182,7 +183,7 @@ impl Folder {
 
 fn process_owner() -> Result<(u32, u32)> {
     let path = Path::new("/proc/self");
-    let own = fs::metadata(path).map_err(Error::file("перевірити", path))?;
+    let own = fs::metadata(path).map_err(Error::file(Action::Examine, path))?;
     Ok((own.uid(), own.gid()))
 }
 
@@ -201,8 +202,11 @@ pub(crate) fn refuse_archive(source: &Source) -> Result<()> {
         return Ok(());
     }
     let path = source.path.display();
-    Err(Error::Invalid(format!(
-        "{path} – архів, його не можна читати з довільного місця; для архівів є stream і clean"
+    Err(Error::Invalid(tr!(
+        "{path} – архів, його не можна читати з довільного місця; для архівів є stream і \
+            clean",
+        "{path} is an archive, it cannot be read from any place; for archives there are \
+            stream and clean"
     )))
 }
 

@@ -86,3 +86,21 @@ pub fn sample(name: &str) -> String {
 pub fn read_sample(name: &str) -> String {
     fs::read_to_string(sample(name)).unwrap()
 }
+
+pub const COMMANDS: [&str; 10] = [
+    "inspect",
+    "scan",
+    "clean",
+    "stream",
+    "mount",
+    "unmount",
+    "check",
+    "label",
+    "rules",
+    "completions",
+];
+
+pub fn has_cyrillic(text: &str) -> bool {
+    text.chars()
+        .any(|letter| ('\u{400}'..='\u{52f}').contains(&letter))
+}

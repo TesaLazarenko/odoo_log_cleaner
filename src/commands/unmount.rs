@@ -7,26 +7,42 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use clap::Args;
+use clap::{Args, ValueHint};
 
 use crate::bytes::Bytes;
-use crate::error::{Error, Result};
+use crate::error::{Action, Error, Result};
+use crate::help;
+use crate::language::{pick, tr};
 
 pub(super) const SUBTYPE: &str = "olc";
-pub(super) const NO_HELPER: &str = "не знайдено fusermount3; встановіть пакет fuse3";
 
 #[derive(Debug, Args)]
 pub(crate) struct Options {
-    /// Папка, яку вказано в mount
-    #[arg(value_name = "ПАПКА")]
+    #[arg(
+        value_name = pick("ПАПКА", "FOLDER"),
+        value_hint = ValueHint::DirPath,
+        help_heading = help::arguments(),
+        help = pick("Папка, яку вказано в mount", "The folder given to mount")
+    )]
     folder: PathBuf,
+}
+
+pub(super) fn no_helper() -> Error {
+    Error::Invalid(
+        pick(
+            "не знайдено fusermount3; встановіть пакет fuse3",
+            "fusermount3 is not found; install the package fuse3",
+        )
+        .to_owned(),
+    )
 }
 
 pub(crate) fn run(options: &Options) -> Result<()> {
     let folder = real_path(&options.folder);
     if mounted_type(&folder)? != Some(format!("fuse.{SUBTYPE}")) {
-        return Err(Error::Invalid(format!(
+        return Err(Error::Invalid(tr!(
             "у {} немає лога, змонтованого командою olc mount",
+            "{} has no log mounted by olc mount",
             options.folder.display()
         )));
     }
@@ -43,20 +59,27 @@ fn unmount_with_helper(folder: &Path, shown: &Path) -> Result<()> {
             .output();
         match command {
             Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(Error::file("запустити", program.as_ref())(error)),
+            Err(error) => return Err(Error::file(Action::Run, program.as_ref())(error)),
             Ok(result) if result.status.success() => return Ok(()),
             Ok(result) => return Err(refusal(shown, &result.stderr)),
         }
     }
-    Err(Error::Invalid(NO_HELPER.to_owned()))
+    Err(no_helper())
 }
 
 fn refusal(folder: &Path, message: &[u8]) -> Error {
     let (folder, message) = (folder.display(), String::from_utf8_lossy(message));
     Error::Invalid(if message.contains("resource busy") {
-        format!("{folder} ще використовується: закрийте програми, які читають лог, і повторіть")
+        tr!(
+            "{folder} ще використовується: закрийте програми, які читають лог, і повторіть",
+            "{folder} is still in use: close the programs that read the log and try again"
+        )
     } else {
-        format!("не вдалося відмонтувати {folder}: {}", message.trim())
+        tr!(
+            "не вдалося відмонтувати {folder}: {}",
+            "cannot unmount {folder}: {}",
+            message.trim()
+        )
     })
 }
 
@@ -74,7 +97,7 @@ fn real_path(path: &Path) -> PathBuf {
 
 pub(super) fn mounted_type(folder: &Path) -> Result<Option<String>> {
     let list = Path::new("/proc/self/mounts");
-    let mounts = fs::read(list).map_err(Error::file("прочитати", list))?;
+    let mounts = fs::read(list).map_err(Error::file(Action::Read, list))?;
     Ok(topmost_mount(&mounts, &real_path(folder)))
 }
 

@@ -4,12 +4,14 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use clap::Args;
+use clap::{Args, ValueHint};
 
 use super::{check_filter, clean_blocks, key, learn, warn_full};
 use crate::bytes::{Bytes, count_lines};
 use crate::cli::{ReadOptions, RuleOptions, choose_mode};
-use crate::error::{Error, Result};
+use crate::error::{Action, Error, Result};
+use crate::help;
+use crate::language::{pick, tr};
 use crate::log::filter::{Filter, FilterOptions};
 use crate::log::record::{Format, Layout, SAMPLE_LINES};
 use crate::masking::engine::{Block, Engine};
@@ -21,21 +23,58 @@ use crate::reading::text::too_long;
 
 #[derive(Debug, Args)]
 pub(crate) struct Options {
-    /// Лог; без нього або з "-" читається стандартний вхід
-    #[arg(value_name = "ЛОГ")]
+    #[arg(
+        value_name = pick("ЛОГ", "LOG"),
+        value_hint = ValueHint::FilePath,
+        help_heading = help::arguments(),
+        help = pick(
+            "Лог; без нього або з \"-\" читається стандартний вхід",
+            "Log; without it or with \"-\" the standard input is read"
+        )
+    )]
     file: Option<PathBuf>,
-    /// Чекати нових записів, як tail -F; ротація враховується
-    #[arg(short, long)]
+    #[arg(
+        short,
+        long,
+        help_heading = help::reading(),
+        help = pick(
+            "Чекати нових записів, як tail -F; ротація враховується",
+            "Wait for new records like tail -F; rotation is followed"
+        )
+    )]
     follow: bool,
-    /// Спершу прочитати весь файл, щоб сховати секрети й там, де вони стоять раніше, ніж їх
-    /// видно за назвою поля
-    #[arg(long)]
+    #[arg(
+        long,
+        help_heading = help::masking(),
+        help = pick(
+            "Спершу прочитати весь файл, щоб сховати секрети й там, де вони стоять раніше, ніж \
+            їх видно за назвою поля",
+            "Read the whole file first, to hide secrets also where they stand before the name \
+            of a field gives them away"
+        )
+    )]
     two_pass: bool,
-    /// Чим замінювати значення; типово label
-    #[arg(long, value_enum, value_name = "РЕЖИМ")]
+    #[arg(
+        long,
+        value_enum,
+        value_name = pick("РЕЖИМ", "MODE"),
+        help_heading = help::masking(),
+        help = pick(
+            "Чим замінювати значення; типово label",
+            "What to replace values with; label by default"
+        )
+    )]
     mode: Option<Mode>,
-    /// Файл із ключем міток; якщо його немає, буде створено
-    #[arg(long, value_name = "ФАЙЛ")]
+    #[arg(
+        long,
+        value_name = pick("ФАЙЛ", "FILE"),
+        value_hint = ValueHint::FilePath,
+        help_heading = help::masking(),
+        help = pick(
+            "Файл із ключем міток; якщо його немає, буде створено",
+            "File with the key of the labels; created if it does not exist"
+        )
+    )]
     key_file: Option<PathBuf>,
     #[command(flatten)]
     filter: FilterOptions,
@@ -77,8 +116,9 @@ fn stream_file(
     source.layout = options.read.layout(source.layout);
     if options.follow && source.packing.is_some() {
         let path = source.path.display();
-        return Err(Error::Invalid(format!(
-            "{path} – архів, у ньому не з'являться нові записи; приберіть --follow"
+        return Err(Error::Invalid(tr!(
+            "{path} – архів, у ньому не з'являться нові записи; приберіть --follow",
+            "{path} is an archive, no new records will appear in it; remove --follow"
         )));
     }
     if options.follow {
@@ -121,15 +161,19 @@ fn stream_pipe(
 ) -> Result<()> {
     if options.two_pass {
         return Err(Error::Invalid(
-            "--two-pass потребує звичайного файлу: стандартний вхід не можна прочитати двічі"
-                .to_owned(),
+            pick(
+                "--two-pass потребує звичайного файлу: стандартний вхід не можна прочитати \
+                двічі",
+                "--two-pass needs a regular file: the standard input cannot be read twice",
+            )
+            .to_owned(),
         ));
     }
     engine.set_filter(filter);
-    let stdin = Path::new("стандартний вхід");
+    let stdin = Path::new(pick("стандартний вхід", "standard input"));
     let mut feed = match path {
         Some(path) => Pipe::new(
-            File::open(path).map_err(Error::file("відкрити", path))?,
+            File::open(path).map_err(Error::file(Action::Open, path))?,
             path,
         ),
         None => Pipe::new(io::stdin(), stdin),

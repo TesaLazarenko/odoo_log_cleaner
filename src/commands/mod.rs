@@ -2,6 +2,7 @@
 
 pub(crate) mod check;
 pub(crate) mod clean;
+pub(crate) mod completions;
 pub(crate) mod inspect;
 pub(crate) mod label;
 #[cfg(target_os = "linux")]
@@ -17,7 +18,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::cli::ReadOptions;
-use crate::error::{Error, Result};
+use crate::error::{Action, Error, Result};
+use crate::language::tr;
 use crate::log::filter::Filter;
 use crate::log::record::Format;
 use crate::masking::engine::{Block, Engine};
@@ -58,9 +60,11 @@ fn check_filter(source: &Source, filter: &Filter) -> Result<()> {
 
 fn no_records(path: &Path) -> Error {
     let path = path.display();
-    Error::Invalid(format!(
+    Error::Invalid(tr!(
         "{path}: записів Odoo не знайдено, а відбір працює лише з ними; якщо це лог Odoo, \
-        вкажіть --format"
+            вкажіть --format",
+        "{path}: no records of Odoo are found, and only they can be selected; if this is a \
+            log of Odoo, give --format"
     ))
 }
 
@@ -71,8 +75,12 @@ fn key(path: Option<&Path>) -> Result<Key> {
     let key = Key::read_or_create(path)?;
     if Key::is_exposed(path) {
         eprintln!(
-            "Увага: ключ {} можуть прочитати інші користувачі.",
-            path.display()
+            "{}",
+            tr!(
+                "Увага: ключ {} можуть прочитати інші користувачі.",
+                "Warning: other users can read the key {}.",
+                path.display()
+            )
         );
     }
     Ok(key)
@@ -112,7 +120,7 @@ fn clean_blocks(
         let text = match packing {
             Some(packing) if !text.is_empty() => packing
                 .pack(&text)
-                .map_err(Error::file("стиснути", &source.path))?,
+                .map_err(Error::file(Action::Compress, &source.path))?,
             _ => text,
         };
         Ok((text, summary))
@@ -153,9 +161,14 @@ fn learn(engine: &mut Engine, sources: &[Source], threads: usize) -> Result<()> 
 
 fn warn_full(count: usize) {
     eprintln!(
-        "Увага: різних секретів понад {}. Решту буде сховано лише там, де їх видно за назвою \
-        поля, місцем або виглядом.",
-        grouped(count as u64)
+        "{}",
+        tr!(
+            "Увага: різних секретів понад {}. Решту буде сховано лише там, де їх видно за \
+            назвою поля, місцем або виглядом.",
+            "Warning: there are more than {} different secrets. The rest will be hidden only \
+            where the name of the field, the place or the look gives them away.",
+            grouped(count as u64)
+        )
     );
 }
 

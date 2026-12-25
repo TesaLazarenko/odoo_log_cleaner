@@ -3,7 +3,9 @@ name = "odoo_log_cleaner"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
+authors = ["Taras Shabaranskyi"]
 description = "CLI tool for processing and cleaning Odoo server logs"
+license = "Apache-2.0"
 readme = "README.md"
 publish = false
 

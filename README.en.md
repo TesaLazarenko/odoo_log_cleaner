@@ -76,3 +76,13 @@ cargo test
 
 Test instances of Odoo 17–20 that write logs are described in [test_env/README.md](test_env/README.md)
 (in Ukrainian).
+
+## License
+
+Copyright 2026 Taras Shabaranskyi
+
+The program is distributed under the [Apache License 2.0](LICENSE). You may use, change and distribute it,
+in commercial products too, if you keep the text of the license and the file [NOTICE](NOTICE) and mark
+the files that you changed.
+
+Contributions to this repository are accepted under the same license.

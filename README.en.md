@@ -12,18 +12,11 @@ the decisions is in Ukrainian.
 
 ## Installation
 
-The ready program works on any common Linux and does not need Rust. `uname -m` shows your processor.
-
-**AMD64** (Intel, AMD; `x86_64`):
-
-```bash
-curl -fsSL https://github.com/TesaLazarenko/odoo_log_cleaner/releases/latest/download/olc-linux-amd64.tar.gz | tar -xz && sudo install olc-linux-amd64/olc /usr/local/bin/olc
-```
-
-**ARM64** (`aarch64`):
+The ready program works on any common Linux and does not need Rust. The command chooses the version for
+your processor, AMD64 (Intel, AMD) or ARM64:
 
 ```bash
-curl -fsSL https://github.com/TesaLazarenko/odoo_log_cleaner/releases/latest/download/olc-linux-arm64.tar.gz | tar -xz && sudo install olc-linux-arm64/olc /usr/local/bin/olc
+arch=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/') && curl -fsSL https://github.com/TesaLazarenko/odoo_log_cleaner/releases/latest/download/olc-linux-$arch.tar.gz | tar -xz && sudo install olc-linux-$arch/olc /usr/local/bin/olc
 ```
 
 Check that it works:

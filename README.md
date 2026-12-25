@@ -13,18 +13,11 @@
 
 ## Встановлення
 
-Готова програма працює на будь-якому поширеному Linux, Rust не потрібен. Процесор покаже `uname -m`.
-
-**AMD64** (Intel, AMD; `x86_64`):
-
-```bash
-curl -fsSL https://github.com/TesaLazarenko/odoo_log_cleaner/releases/latest/download/olc-linux-amd64.tar.gz | tar -xz && sudo install olc-linux-amd64/olc /usr/local/bin/olc
-```
-
-**ARM64** (`aarch64`):
+Готова програма працює на будь-якому поширеному Linux, Rust не потрібен. Команда сама обирає версію для
+вашого процесора, AMD64 (Intel, AMD) чи ARM64:
 
 ```bash
-curl -fsSL https://github.com/TesaLazarenko/odoo_log_cleaner/releases/latest/download/olc-linux-arm64.tar.gz | tar -xz && sudo install olc-linux-arm64/olc /usr/local/bin/olc
+arch=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/') && curl -fsSL https://github.com/TesaLazarenko/odoo_log_cleaner/releases/latest/download/olc-linux-$arch.tar.gz | tar -xz && sudo install olc-linux-$arch/olc /usr/local/bin/olc
 ```
 
 Перевірити, що все працює:

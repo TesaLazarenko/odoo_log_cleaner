@@ -2,6 +2,8 @@
 
 use std::iter;
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 
 use crate::bytes::Bytes;
 use crate::detect::{Detector, Method, SHORTEST_PIN, Span, Surroundings, is_placeholder};
@@ -76,6 +78,35 @@ struct Search {
     findings: Vec<Finding>,
     mentions_person: bool,
     may_describe_person: bool,
+}
+
+/// A record of a block that is being learnt.
+struct Searched<'a> {
+    start: usize,
+    record: &'a [u8],
+    findings: Vec<Finding>,
+    learnt: Vec<(Vec<u8>, Kind)>,
+}
+
+/// Tells whether the record has one of the values in any of the views that are searched.
+fn is_mentioned(values: &Known, record: &[u8], layout: Layout) -> bool {
+    if values.is_empty() {
+        return false;
+    }
+    let message = record.tail(layout.prefix.length(record));
+    let lines = layout.prefix.lines_of(record);
+    if layout.has_split_json() {
+        let view = View::without_prefixes(message, 0, lines);
+        let prefix = Prefix::None;
+        return is_mentioned(values, view.text(), Layout { prefix, ..layout });
+    }
+    let view = match layout.format {
+        Format::Json => View::from_json(message, 0),
+        Format::Text | Format::Plain => View::new(message, 0, lines),
+    };
+    let others = [view.without_quoted_printable(), view.with_decoded_xml()];
+    let mut views = iter::once(&view).chain(others.iter().flatten());
+    views.any(|view| values.is_in(view.text()))
 }
 
 /// Returns the name that tells how to hide the value, unless it is the logger of the record.
@@ -186,7 +217,8 @@ fn covered(ranges: &[Range<usize>], piece: &Range<usize>) -> usize {
 pub(crate) struct Engine {
     detector: Detector,
     masker: Masker,
-    known: Known,
+    known: RwLock<Known>,
+    revision: AtomicU64,
     allowed: Vec<Vec<u8>>,
     disabled: Vec<Kind>,
     filter: Filter,
@@ -202,7 +234,8 @@ impl Engine {
         Self {
             detector,
             masker,
-            known: Known::default(),
+            known: RwLock::default(),
+            revision: AtomicU64::new(0),
             allowed,
             disabled,
             filter: Filter::default(),
@@ -218,7 +251,16 @@ impl Engine {
     }
 
     pub(crate) fn set_known(&mut self, collector: Collector) {
-        self.known = Known::new(collector);
+        self.known = RwLock::new(Known::new(collector));
+    }
+
+    fn known(&self) -> RwLockReadGuard<'_, Known> {
+        self.known.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Changes whenever the dictionary begins to hide more.
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
     }
 
     pub(crate) fn masker(&self) -> &Masker {
@@ -355,7 +397,7 @@ impl Engine {
     fn search(&self, view: &View<'_>, context: &Context<'_>) -> Search {
         let detection = self.detector.detect_in(view, &context.around);
         let mut spans = detection.spans;
-        self.known.extend(view.text(), &mut spans);
+        self.known().extend(view.text(), &mut spans);
         if context.needs_quotes {
             spans.truncate(1);
             for span in &mut spans {
@@ -373,7 +415,8 @@ impl Engine {
         let mut findings = Vec::new();
         for mut span in spans {
             let value = view.text().cut(span.range.start, span.range.end).to_vec();
-            if let Some(kind) = self.known.kind(&value) {
+            let known_kind = self.known().kind(&value);
+            if let Some(kind) = known_kind {
                 span.kind = span.kind.min(kind);
             }
             if self.disabled.contains(&span.kind) || self.allowed.contains(&value) {
@@ -430,16 +473,8 @@ impl Engine {
         output.extend_from_slice(record.cut(done, core.end));
     }
 
-    pub(crate) fn known_count(&self) -> usize {
-        self.known.len()
-    }
-
     pub(crate) fn knows(&self, value: &[u8]) -> bool {
-        self.known.kind(value).is_some()
-    }
-
-    pub(crate) fn is_dictionary_full(&self) -> bool {
-        self.known.is_full()
+        self.known().kind(value).is_some()
     }
 
     /// Returns a mask for every piece; a label takes the place of the first one, the others
@@ -536,31 +571,86 @@ impl Engine {
         output
     }
 
-    pub(crate) fn clean_and_learn(&mut self, block: &Block, layout: Layout) -> Vec<u8> {
+    /// Cleans the block after its secrets were added to the dictionary, so that a secret is hidden
+    /// also in the records before the one that gives it away.
+    pub(crate) fn clean_and_learn(&self, block: &Block, layout: Layout) -> Vec<u8> {
+        let mut searched = self.search_and_learn(block, layout);
+        self.search_again_for_later_secrets(&mut searched, layout);
         let mut output = Vec::with_capacity(block.core.len() + block.core.len() / 8);
-        for (start, record) in Records::new(&block.data, layout) {
-            let Some(part) = Part::new(block, start, record) else {
-                continue;
-            };
-            let mut findings = self.find(record, layout);
-            if self.remember(&findings) {
-                findings = self.find(record, layout);
-            }
-            if self.is_chosen(&part, layout) {
-                self.write_if_wanted(&part, &findings, &mut output);
+        for one in searched {
+            if let Some(part) = Part::new(block, one.start, one.record)
+                && self.is_chosen(&part, layout)
+            {
+                self.write_if_wanted(&part, &one.findings, &mut output);
             }
         }
         output
     }
 
-    fn remember(&mut self, findings: &[Finding]) -> bool {
-        let mut is_new = false;
-        for finding in findings {
-            if finding.is_worth_learning() {
-                is_new |= self.known.add(&finding.value, finding.span.kind);
+    fn search_and_learn<'a>(&self, block: &'a Block, layout: Layout) -> Vec<Searched<'a>> {
+        let records = Records::new(&block.data, layout);
+        let unseen = records.filter(|(start, record)| start + record.len() > block.core.start);
+        unseen
+            .map(|(start, record)| {
+                let findings = self.find(record, layout);
+                let learnt = self.remember(&findings);
+                Searched {
+                    start,
+                    record,
+                    findings,
+                    learnt,
+                }
+            })
+            .collect()
+    }
+
+    fn search_again_for_later_secrets(&self, searched: &mut [Searched<'_>], layout: Layout) {
+        let mut later = Known::default();
+        for one in searched.iter_mut().rev() {
+            for (value, kind) in &one.learnt {
+                later.add(value, *kind);
+            }
+            if !one.learnt.is_empty() || is_mentioned(&later, one.record, layout) {
+                one.findings = self.find(one.record, layout);
             }
         }
+    }
+
+    /// Adds the secrets of the records to the dictionary; returns whether masks may change.
+    pub(crate) fn learn_new(&self, block: &Block, layout: Layout) -> bool {
+        let mut is_new = false;
+        for (_, record) in Records::new(&block.data, layout) {
+            is_new |= !self.remember(&self.find(record, layout)).is_empty();
+        }
         is_new
+    }
+
+    /// Returns the secrets that were not in the dictionary, or had a less important kind there.
+    fn remember(&self, findings: &[Finding]) -> Vec<(Vec<u8>, Kind)> {
+        let mut unknown: Vec<_> = findings.iter().collect();
+        {
+            let known = self.known();
+            unknown.retain(|finding| {
+                let is_seen_again = || {
+                    finding.span.rule.method == Method::Known
+                        && known.kind(&finding.value).is_some()
+                };
+                (finding.is_worth_learning() || is_seen_again())
+                    && !known.is_fresh(&finding.value, finding.span.kind)
+            });
+        }
+        if unknown.is_empty() {
+            return Vec::new();
+        }
+        let mut known = self.known.write().unwrap_or_else(PoisonError::into_inner);
+        unknown.retain(|finding| known.add(&finding.value, finding.span.kind));
+        if !unknown.is_empty() {
+            self.revision.fetch_add(1, Ordering::Release);
+        }
+        let learnt = unknown.into_iter();
+        learnt
+            .map(|finding| (finding.value.clone(), finding.span.kind))
+            .collect()
     }
 
     fn parts<'a>(&'a self, block: &'a Block, layout: Layout) -> impl Iterator<Item = Part<'a>> {
@@ -691,7 +781,7 @@ mod tests {
     #[test]
     fn ordinary_words_of_credentials_are_not_remembered() {
         let layout = JSON;
-        let mut engine = Settings::default()
+        let engine = Settings::default()
             .engine(Mode::Redact, &Key::random().unwrap())
             .unwrap();
         let text = "{\"credentials\": [\"webauthn_key\", \"S3cret-Val9\"]}\n\
@@ -708,6 +798,74 @@ mod tests {
             "{\"credentials\": [\"[PASSWORD]\", \"[PASSWORD]\"]}\n\
             {\"message\": \"webauthn_key [PASSWORD]\"}\n"
         );
+    }
+
+    fn learnt_together(text: &str, core: Range<usize>, layout: Layout) -> String {
+        let block = Block {
+            data: text.as_bytes().to_vec(),
+            core,
+            offset: 0,
+            beginning_of_cut_record: None,
+        };
+        String::from_utf8(engine().clean_and_learn(&block, layout)).unwrap()
+    }
+
+    #[test]
+    fn a_secret_is_hidden_before_its_name_in_every_view() {
+        let header = "2026-12-22 16:05:02,100 27 INFO db odoo.x:";
+        let text = |mention: &str| {
+            let records = format!("{header} sent {mention}\n{header} token=Zx81/Kq20vTr\n");
+            (records, Format::Text)
+        };
+        let json = |mention: &str| {
+            let records = format!(
+                "{{\"message\": \"sent {mention}\"}}\n{{\"message\": \"token=Zx81/Kq20vTr\"}}\n"
+            );
+            (records, Format::Json)
+        };
+        for (records, format) in [
+            text("Zx81/Kq20vTr"),
+            text("Zx81%2FKq20vTr"),
+            text("b'Zx81/Kq'\n  b'20vTr'"),
+            text("quoted-printable Zx81=2FKq20vTr"),
+            json("Zx81/Kq20vTr"),
+            json("Zx81\\/Kq20vTr"),
+            json("Zx81%2FKq20vTr"),
+        ] {
+            let layout = Layout {
+                format,
+                prefix: Prefix::None,
+            };
+            let masked = learnt_together(&records, 0..records.len(), layout);
+            assert_eq!(masked.matches("[TOKEN]").count(), 2, "{masked}");
+            assert!(
+                !masked.contains("Kq20") && !masked.contains("20vTr"),
+                "{masked}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_number_with_a_known_secret_inside_is_not_learnt() {
+        let engine = engine();
+        let text = "{\"password\": \"48151623\"}\n{\"id\": 994815162342}\n";
+        let block = Block {
+            data: text.as_bytes().to_vec(),
+            core: 0..text.len(),
+            offset: 0,
+            beginning_of_cut_record: None,
+        };
+        engine.clean_and_learn(&block, JSON);
+        assert!(engine.knows(b"48151623"));
+        assert!(!engine.knows(b"994815162342"));
+    }
+
+    #[test]
+    fn records_after_a_block_are_learnt_but_not_shown() {
+        let first = "{\"message\": \"sent Zx81mKq20vTr\"}\n";
+        let text = format!("{first}{{\"message\": \"token=Zx81mKq20vTr\"}}\n");
+        let masked = learnt_together(&text, 0..first.len(), JSON);
+        assert_eq!(masked, "{\"message\": \"sent [TOKEN]\"}\n");
     }
 
     #[test]

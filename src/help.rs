@@ -218,10 +218,10 @@ const PAGES: &[Page] = &[
         ],
         notes: &[
             (
-                "Без --two-pass ховається менше: секрет, названий в одному місці лога, може \
-                лишитися відкритим в іншому.",
-                "Without --two-pass less is hidden: a secret named in one place of the log may stay \
-                open in another.",
+                "Секрети з нових записів ховаються всюди. Без --two-pass секрет, названий лише в \
+                записах, зроблених до запуску mount, може лишитися відкритим в інших місцях.",
+                "The secrets of new records are hidden everywhere. Without --two-pass a secret named \
+                only in the records made before mount was started may stay open in other places.",
             ),
             (
                 "Мітка має довжину значення: [TOKEN:9c1f03ab72de***], коротша – [P~89fb4e] або \

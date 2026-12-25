@@ -1,6 +1,7 @@
 //! The dictionary of secrets found by context, to hide them where there is no context.
 
 use std::collections::HashMap;
+use std::mem::take;
 use std::ops::Range;
 
 use crate::bytes::{Bytes, has_shape, is_word, starts_word};
@@ -79,9 +80,11 @@ fn is_date(value: &[u8]) -> bool {
         .any(|shape| has_shape(value.cut(0, shape.len()), shape))
 }
 
+/// The dictionary; when it is full, the values not seen for the longest time are forgotten.
 #[derive(Default)]
 pub(crate) struct Known {
-    collector: Collector,
+    recent: HashMap<Box<[u8]>, Kind>,
+    earlier: HashMap<Box<[u8]>, Kind>,
     lengths_by_beginning: HashMap<u64, Vec<usize>>,
     seen_beginnings: Vec<u64>,
 }
@@ -96,14 +99,47 @@ impl Known {
         Self {
             seen_beginnings: beginnings_filter(&lengths_by_beginning, size),
             lengths_by_beginning,
-            collector,
+            recent: collector.values,
+            earlier: HashMap::new(),
         }
     }
 
+    /// Remembers the value or that it was seen again; returns whether masks may change.
     pub(crate) fn add(&mut self, value: &[u8], kind: Kind) -> bool {
-        if !self.collector.add(value, kind) {
+        self.add_within(value, kind, CAPACITY / 2)
+    }
+
+    fn add_within(&mut self, value: &[u8], kind: Kind, limit: usize) -> bool {
+        let before = self.kind(value);
+        if before.is_none() && !is_searchable(value, kind) {
             return false;
         }
+        let kind = before.map_or(kind, |before| before.min(kind));
+        if let Some(recent) = self.recent.get_mut(value) {
+            *recent = kind;
+            return before != Some(kind);
+        }
+        if self.recent.len() >= limit {
+            self.forget_earlier();
+        }
+        self.recent.insert(value.into(), kind);
+        if !self.earlier.contains_key(value) {
+            self.index(value);
+        }
+        before != Some(kind)
+    }
+
+    fn forget_earlier(&mut self) {
+        self.earlier = take(&mut self.recent);
+        self.lengths_by_beginning = HashMap::new();
+        for value in self.earlier.keys() {
+            index(&mut self.lengths_by_beginning, value);
+        }
+        let size = self.lengths_by_beginning.len();
+        self.seen_beginnings = beginnings_filter(&self.lengths_by_beginning, size);
+    }
+
+    fn index(&mut self, value: &[u8]) {
         index(&mut self.lengths_by_beginning, value);
         let count = self.lengths_by_beginning.len();
         if count > self.seen_beginnings.len() {
@@ -111,23 +147,34 @@ impl Known {
         } else {
             mark(&mut self.seen_beginnings, beginning_of(value));
         }
-        true
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.collector.len()
-    }
-
-    pub(crate) fn is_full(&self) -> bool {
-        self.collector.is_full
+    /// Tells whether adding the value would change nothing.
+    pub(crate) fn is_fresh(&self, value: &[u8], kind: Kind) -> bool {
+        let recent = self.recent.get(value);
+        recent.map_or_else(
+            || !self.earlier.contains_key(value) && !is_searchable(value, kind),
+            |&recent| recent <= kind,
+        )
     }
 
     pub(crate) fn kind(&self, value: &[u8]) -> Option<Kind> {
-        self.collector.values.get(value).copied()
+        let earlier = || self.earlier.get(value);
+        self.recent.get(value).or_else(earlier).copied()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.lengths_by_beginning.is_empty()
+    }
+
+    pub(crate) fn is_in(&self, text: &[u8]) -> bool {
+        let mut found = Vec::new();
+        self.scan(text, 0..text.len(), &mut found);
+        !found.is_empty()
     }
 
     pub(crate) fn extend(&self, text: &[u8], spans: &mut Vec<Span>) {
-        if self.collector.values.is_empty() {
+        if self.is_empty() {
             return;
         }
         let mut found = Vec::new();
@@ -284,6 +331,41 @@ mod tests {
                 1
             );
         }
+    }
+
+    #[test]
+    fn values_not_seen_for_a_long_time_are_forgotten() {
+        let mut known = Known::default();
+        assert!(known.add_within(b"seen-again", Kind::Token, 100));
+        assert!(known.add_within(b"seen-once", Kind::Token, 100));
+        for number in 0..1000 {
+            known.add_within(format!("{number:07}-value").as_bytes(), Kind::Token, 100);
+            assert!(!known.add_within(b"seen-again", Kind::Token, 100));
+        }
+        assert_eq!(find(&known, b"seen-again 0000999-value").len(), 2);
+        assert_eq!(find(&known, b"seen-once 0000001-value").len(), 0);
+        assert!(known.recent.len() + known.earlier.len() <= 200);
+    }
+
+    #[test]
+    fn a_value_seen_again_when_the_dictionary_is_full_stays_searchable() {
+        let mut known = Known::default();
+        for value in ["seen-again", "value-0001", "value-0002", "seen-again"] {
+            known.add_within(value.as_bytes(), Kind::Token, 1);
+        }
+        known.add_within(b"value-0002", Kind::Token, 1);
+        assert_eq!(find(&known, b"value-0002").len(), 1);
+    }
+
+    #[test]
+    fn a_stricter_kind_changes_masks_and_stays() {
+        let mut known = Known::default();
+        assert!(known.add(b"value-01", Kind::Login));
+        assert!(!known.is_fresh(b"value-01", Kind::Password));
+        assert!(known.add(b"value-01", Kind::Password));
+        assert!(known.is_fresh(b"value-01", Kind::Login));
+        assert!(!known.add(b"value-01", Kind::Login));
+        assert_eq!(known.kind(b"value-01"), Some(Kind::Password));
     }
 
     #[test]

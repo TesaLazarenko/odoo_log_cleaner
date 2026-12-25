@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::fs::{File, Metadata};
 use std::io::ErrorKind;
+use std::mem::take;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -13,7 +14,8 @@ use crate::error::{Action, Error, Result};
 use crate::language::tr;
 use crate::log::record::{Format, Layout};
 use crate::masking::engine::Engine;
-use crate::reading::feed::{SILENCE, Tail};
+use crate::mounting::learned::Learned;
+use crate::reading::feed::{SILENCE, Tail, find_copy_made_before_truncation};
 use crate::reading::parallel::lock;
 use crate::reading::source::{SAMPLE, Source};
 use crate::reading::text::{BLOCK, Text};
@@ -30,6 +32,7 @@ pub(crate) struct Window {
     forced_format: Option<Format>,
     size_at_opening: u64,
     ahead: usize,
+    learned: Mutex<Learned>,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -41,6 +44,9 @@ struct State {
     tail: Tail,
     last_growth: Instant,
     visible_end: u64,
+    lines_end: u64,
+    learning_start: u64,
+    replaced_tail: Option<Tail>,
     era: u64,
     cache: BlockCache,
     last_read_block: usize,
@@ -52,12 +58,14 @@ struct Sight {
     layout: Layout,
     visible_end: u64,
     era: u64,
+    revision: u64,
 }
 
 struct Piece {
     start: u64,
     text: Vec<u8>,
     visible_end: u64,
+    revision: u64,
     is_final: bool,
 }
 
@@ -107,6 +115,13 @@ impl BlockCache {
         }
     }
 
+    fn is_ready_or_busy(&self, index: usize, sight: Sight) -> bool {
+        self.slots.get(&index).is_some_and(|slot| match slot {
+            Slot::Busy => true,
+            Slot::Ready { piece, .. } => piece.is_valid_for(sight),
+        })
+    }
+
     fn least_recently_used(&self, except: usize) -> Option<usize> {
         let ready = self.slots.iter().filter_map(|(&index, slot)| match slot {
             Slot::Ready { used, .. } if index != except => Some((*used, index)),
@@ -126,8 +141,8 @@ impl Slot {
 }
 
 impl Piece {
-    fn is_valid_for(&self, visible_end: u64) -> bool {
-        self.is_final || self.visible_end >= visible_end
+    fn is_valid_for(&self, sight: Sight) -> bool {
+        self.revision >= sight.revision && (self.is_final || self.visible_end >= sight.visible_end)
     }
 }
 
@@ -135,8 +150,10 @@ impl State {
     fn restart(&mut self) {
         self.is_layout_certain = false;
         self.is_live = true;
-        self.tail = Tail::default();
+        self.replaced_tail = Some(take(&mut self.tail));
         self.visible_end = 0;
+        self.lines_end = 0;
+        self.learning_start = 0;
         self.forget();
     }
 
@@ -159,6 +176,7 @@ impl Window {
             forced_format,
             size_at_opening: source.size_at_opening(),
             ahead: ahead.min(CACHE_FOR_READING_AHEAD / BLOCK),
+            learned: Mutex::new(Learned::starting_at(0, 0)),
             state: Mutex::new(State {
                 layout: Layout {
                     format: forced_format.unwrap_or(source.layout.format),
@@ -169,6 +187,9 @@ impl Window {
                 tail: Tail::default(),
                 last_growth: Instant::now(),
                 visible_end: 0,
+                lines_end: 0,
+                learning_start: 0,
+                replaced_tail: None,
                 era: 0,
                 cache: BlockCache::default(),
                 last_read_block: 0,
@@ -182,6 +203,17 @@ impl Window {
     pub(crate) fn into_live(self) -> Self {
         lock(&self.state).is_live = true;
         self
+    }
+
+    /// Learns only from the records that are written after the log was opened, or were being
+    /// written then.
+    pub(crate) fn skip_old_records(self) -> Result<Self> {
+        let layout = self.layout();
+        let old = self.text(layout, self.size_at_opening);
+        let start = old.complete_records_end()?;
+        lock(&self.state).learning_start = start;
+        *lock(&self.learned) = Learned::starting_at(start, 0);
+        Ok(self)
     }
 
     pub(crate) fn metadata(&self) -> Result<Metadata> {
@@ -251,7 +283,7 @@ impl Window {
                 return Ok(None);
             }
             match state.cache.get(index) {
-                Some(Slot::Ready { piece, .. }) if piece.is_valid_for(sight.visible_end) => {
+                Some(Slot::Ready { piece, .. }) if piece.is_valid_for(sight) => {
                     return Ok(Some(Arc::clone(piece)));
                 }
                 Some(Slot::Busy) => state = self.wait(state),
@@ -295,22 +327,58 @@ impl Window {
         }
         for next in index + 1..=index + self.ahead {
             let is_inside = ((next * BLOCK) as u64) < sight.visible_end;
-            if is_inside && !state.cache.slots.contains_key(&next) {
+            if is_inside && !state.cache.is_ready_or_busy(next, sight) {
                 claims.push(self.claim(&mut state, next, sight));
             }
         }
         claims
     }
 
+    /// Finds what can be shown; all secrets written up to this moment are learned before.
     fn look(&self) -> Result<Sight> {
-        let mut state = lock(&self.state);
+        let mut learned = lock(&self.learned);
         for _ in 1..ATTEMPTS {
-            match self.observe(&mut state) {
+            match self.look_and_learn(&mut learned) {
                 Err(error) if is_truncation(&error) => {}
                 result => return result,
             }
         }
-        self.observe(&mut state)
+        self.look_and_learn(&mut learned)
+    }
+
+    fn look_and_learn(&self, learned: &mut Learned) -> Result<Sight> {
+        let mut state = lock(&self.state);
+        let sight = self.observe(&mut state)?;
+        let end = state.lines_end.max(state.visible_end);
+        let start = state.learning_start;
+        let replaced_tail = state.replaced_tail.take();
+        drop(state);
+        if let Some(tail) = replaced_tail {
+            self.learn_from_copy(learned, &tail);
+        }
+        if learned.era != sight.era {
+            *learned = Learned::starting_at(start, sight.era);
+        }
+        learned.learn(self.text(sight.layout, end), &self.engine)?;
+        Ok(Sight {
+            revision: self.engine.revision(),
+            ..sight
+        })
+    }
+
+    /// Learns the last records of a truncated log; without a copy of it they are lost.
+    fn learn_from_copy(&self, learned: &mut Learned, tail: &Tail) {
+        let copy = find_copy_made_before_truncation(&self.path, &self.file, tail);
+        let size = |file: &File| file.metadata().map(|data| data.len()).ok();
+        if let Some(file) = &copy
+            && let Some(size) = size(file)
+        {
+            let text = Text {
+                file,
+                ..self.text(learned.layout, size)
+            };
+            let _ = learned.learn(text, &self.engine);
+        }
     }
 
     fn observe(&self, state: &mut State) -> Result<Sight> {
@@ -331,11 +399,14 @@ impl Window {
         if state.visible_end < size {
             let visible_end = self.find_visible_end(state, &metadata)?;
             state.visible_end = state.visible_end.max(visible_end);
+            let text = self.text(state.layout, state.tail.end);
+            state.lines_end = text.complete_lines_end()?;
         }
         Ok(Sight {
             layout: state.layout,
             visible_end: state.visible_end,
             era: state.era,
+            revision: self.engine.revision(),
         })
     }
 
@@ -404,6 +475,7 @@ impl Claim {
         let (window, sight) = (&self.window, self.sight);
         let text = window.text(sight.layout, sight.visible_end);
         let block = text.block(self.index)?;
+        let revision = window.engine.revision();
         let text = window.engine.clean(&block, sight.layout, |_, _| {});
         let keeps_offsets = text.len() == block.core.len();
         if !keeps_offsets {
@@ -413,6 +485,7 @@ impl Claim {
             start: block.offset + block.core.start as u64,
             text,
             visible_end: sight.visible_end,
+            revision,
             is_final: block.offset + (block.data.len() as u64) < sight.visible_end,
         });
         let mut state = lock(&window.state);
@@ -474,7 +547,8 @@ mod tests {
 
         fn window(&self, engine: &Arc<Engine>) -> Arc<Window> {
             let source = Source::open(&self.path()).unwrap();
-            Arc::new(Window::new(source, None, Arc::clone(engine), 3))
+            let window = Window::new(source, None, Arc::clone(engine), 3);
+            Arc::new(window.skip_old_records().unwrap())
         }
     }
 
@@ -750,6 +824,7 @@ mod tests {
                 start: 0,
                 text: vec![0; 1 << 20],
                 visible_end: 0,
+                revision: 0,
                 is_final: true,
             };
             let used = cache.clock;
@@ -761,5 +836,179 @@ mod tests {
         assert!(!cache.slots.contains_key(&1) && cache.slots.contains_key(&99));
         let sizes = cache.slots.values().map(Slot::byte_size);
         assert_eq!(sizes.sum::<usize>(), cache.byte_size);
+    }
+
+    const HEAD: &str = "2026-12-22 16:05:02,100 27 INFO db odoo.x: ";
+    const NEW: &str = "Newpass2025y";
+
+    fn record(text: &str) -> String {
+        format!("{HEAD}{text}\n")
+    }
+
+    fn json(message: &str) -> String {
+        format!("{{\"levelname\": \"INFO\", \"message\": \"{message}\"}}")
+    }
+
+    /// Ways to write a record with the message.
+    fn styles() -> [fn(&str) -> String; 6] {
+        [
+            record,
+            |message| json(message) + "\n",
+            |message| format!("odoo-1  | {}", record(message)),
+            |message| format!("odoo-1  | {}\n", json(message)),
+            |message| format!("2026-12-22T16:05:02Z stdout F {}", record(message)),
+            |message| {
+                let line = serde_json::to_string(&(json(message) + "\n")).unwrap();
+                let end = "\"stream\":\"stderr\",\"time\":\"2026-12-22T16:05:02Z\"";
+                format!("{{\"log\":{line},{end}}}\n")
+            },
+        ]
+    }
+
+    fn whole(window: &Arc<Window>) -> String {
+        String::from_utf8(window.read(0, usize::MAX).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_new_secret_is_hidden_without_a_hint() {
+        for (index, style) in styles().into_iter().enumerate() {
+            let first = style("started");
+            let log = Log::new("new-secret", &first);
+            let window = log.window(&Arc::new(engine()));
+            let mut size = first.len();
+            wait_for_size(&window, size);
+            for message in [&format!("password={NEW}"), &format!("again {NEW} came")] {
+                log.append(&style(message));
+                size += style(message).len();
+                assert!(!whole(&window).contains(NEW), "{index}");
+            }
+            wait_for_size(&window, size);
+            let text = whole(&window);
+            assert!(!text.contains(NEW), "{index}: {text}");
+            assert_eq!(text.len(), size);
+            assert!(text.contains("again ") && text.contains(" came"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_mention_before_the_record_that_reveals_the_secret_is_hidden_at_once() {
+        for (index, style) in styles().into_iter().enumerate() {
+            let first = style("started");
+            let log = Log::new("mention", &first);
+            let window = log.window(&Arc::new(engine()));
+            wait_for_size(&window, first.len());
+            let mention = style(&format!("sent {NEW} there"));
+            log.append(&(mention.clone() + &style(&format!("password={NEW}"))));
+            let text = whole(&window);
+            assert!(text.len() >= first.len() + mention.len(), "{index}: {text}");
+            assert!(!text.contains(NEW), "{index}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_block_masked_before_the_secret_was_known_is_masked_again() {
+        let mention = record(&format!("sent {NEW}"));
+        let filler = record("nothing").repeat(5 * BLOCK / record("nothing").len());
+        let text = mention.clone() + &filler;
+        let log = Log::new("stale", &text);
+        let window = log.window(&Arc::new(engine()));
+        wait_for_size(&window, text.len());
+        assert!(whole(&window).starts_with(&mention));
+        log.append(&record(&format!("password={NEW}")));
+        let shown = window.read(0, mention.len()).unwrap();
+        assert_eq!(shown.len(), mention.len());
+        assert_eq!(memchr::memmem::find(&shown, NEW.as_bytes()), None);
+        assert!(!whole(&window).contains(NEW));
+    }
+
+    #[test]
+    fn a_secret_written_in_parts_is_learned_as_a_whole() {
+        let log = Log::new("parts", &record("started"));
+        let engine = Arc::new(engine());
+        let window = log.window(&engine);
+        let line = record(&format!("password={NEW}"));
+        let (one, two) = line.split_at(line.len() - 4);
+        log.append(one);
+        thread::sleep(SILENCE * 2);
+        window.visible_size().unwrap();
+        assert!(!engine.knows(&NEW.as_bytes()[..NEW.len() - 3]));
+        log.append(two);
+        window.visible_size().unwrap();
+        assert!(engine.knows(NEW.as_bytes()));
+    }
+
+    #[test]
+    fn a_late_part_is_learned_with_the_beginning_of_its_record() {
+        let part = |mark: &str, text: &str| format!("2026-12-22T16:05:02Z stdout {mark} {text}\n");
+        let line = json(&format!("password={NEW} "));
+        let (one, two) = line.split_at(line.find(NEW).unwrap());
+        let log = Log::new("late-part", &part("F", &json("started")));
+        let engine = Arc::new(engine());
+        let window = log.window(&engine);
+        log.append(&part("P", one));
+        thread::sleep(SILENCE * 2);
+        window.visible_size().unwrap();
+        log.append(&part("F", two));
+        window.visible_size().unwrap();
+        assert!(engine.knows(NEW.as_bytes()));
+    }
+
+    #[test]
+    fn a_large_addition_is_learned_as_a_whole() {
+        let log = Log::new("large", &record("started"));
+        let engine = Arc::new(engine());
+        let window = log.window(&engine);
+        let secret = |number: usize| format!("Newpass{number:06}y");
+        let many = |number| record(&format!("password={} {}", secret(number), "-".repeat(999)));
+        log.append(&(0..5000).map(many).collect::<String>());
+        window.visible_size().unwrap();
+        assert!((0..5000).all(|number| engine.knows(secret(number).as_bytes())));
+    }
+
+    #[test]
+    fn only_new_records_are_learned() {
+        let old = format!("password=Old{NEW}");
+        let log = Log::new("only-new", &(record(&old) + HEAD + "password=New"));
+        let engine = Arc::new(engine());
+        let window = log.window(&engine);
+        log.append("pass2025y\n");
+        window.visible_size().unwrap();
+        assert!(engine.knows(NEW.as_bytes()));
+        assert!(!engine.knows(format!("Old{NEW}").as_bytes()));
+    }
+
+    #[test]
+    fn records_are_learned_anew_after_truncation() {
+        for (has_copy, filler) in [(true, 0), (false, 0), (false, 50)] {
+            let log = Log::new("truncated", &record("started"));
+            let engine = Arc::new(engine());
+            let window = log.window(&engine);
+            window.visible_size().unwrap();
+            if has_copy {
+                log.append(&record("password=Lastpass2025y"));
+                fs::copy(log.path(), log.0.join("odoo.log.1")).unwrap();
+            }
+            let filler = record("filler").repeat(filler);
+            let text = record(&format!("password={NEW}")) + &filler;
+            let mentions = record(&format!("sent {NEW} Lastpass2025y"));
+            fs::write(log.path(), text.clone() + &mentions).unwrap();
+            wait_for_size(&window, text.len() + mentions.len());
+            let shown = whole(&window);
+            assert!(!shown.contains(NEW), "{shown}");
+            assert_eq!(!shown.contains("Lastpass"), has_copy, "{shown}");
+        }
+    }
+
+    #[test]
+    fn learning_starts_over_when_the_layout_is_found() {
+        let log = Log::new("late-layout", "");
+        let engine = Arc::new(engine());
+        let window = log.window(&engine);
+        log.append("a banner\n{\"levelname\": \"INFO\", \"password\"");
+        window.visible_size().unwrap();
+        log.append(&format!(": \"{NEW}\"}}\n"));
+        window.visible_size().unwrap();
+        assert_eq!(window.layout().format, Format::Json);
+        assert!(engine.knows(NEW.as_bytes()));
     }
 }

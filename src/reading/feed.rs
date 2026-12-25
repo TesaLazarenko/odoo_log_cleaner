@@ -20,8 +20,8 @@ use crate::reading::rotation::{History, neighbours};
 use crate::reading::source::{CHUNK, FileId};
 
 pub(crate) const SILENCE: Duration = Duration::from_millis(200);
-const PAUSE: Duration = Duration::from_millis(50);
-const FAREWELL: Duration = Duration::from_secs(1);
+pub(crate) const PAUSE: Duration = Duration::from_millis(50);
+pub(crate) const FAREWELL: Duration = Duration::from_secs(1);
 const TAIL_LIMIT: usize = 128;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -66,6 +66,7 @@ fn read_chunk(input: &mut dyn Read) -> io::Result<Option<Vec<u8>>> {
 pub(crate) struct Pipe {
     path: PathBuf,
     chunks: Receiver<io::Result<Vec<u8>>>,
+    failure: Option<io::Error>,
 }
 
 impl Pipe {
@@ -86,16 +87,34 @@ impl Pipe {
         Self {
             path: path.to_owned(),
             chunks,
+            failure: None,
+        }
+    }
+
+    /// Adds what was read while the previous data was being masked.
+    fn add_waiting(&mut self, text: &mut Vec<u8>) {
+        while text.len() < CHUNK
+            && let Ok(chunk) = self.chunks.try_recv()
+        {
+            match chunk {
+                Ok(chunk) => text.extend(chunk),
+                Err(error) => self.failure = Some(error),
+            }
         }
     }
 }
 
 impl Feed for Pipe {
     fn next(&mut self) -> Result<Event> {
+        if let Some(error) = self.failure.take() {
+            return Err(Error::file(Action::Read, &self.path)(error));
+        }
         match self.chunks.recv_timeout(SILENCE) {
-            Ok(chunk) => chunk
-                .map(Event::Data)
-                .map_err(Error::file(Action::Read, &self.path)),
+            Ok(chunk) => {
+                let mut text = chunk.map_err(Error::file(Action::Read, &self.path))?;
+                self.add_waiting(&mut text);
+                Ok(Event::Data(text))
+            }
             Err(RecvTimeoutError::Timeout) => Ok(Event::Silence),
             Err(RecvTimeoutError::Disconnected) => Ok(Event::End),
         }
@@ -129,6 +148,22 @@ impl Tail {
             .drain(..self.bytes.len().saturating_sub(TAIL_LIMIT));
         self.end += chunk.len() as u64;
     }
+}
+
+pub(crate) fn find_copy_made_before_truncation(
+    path: &Path,
+    file: &File,
+    tail: &Tail,
+) -> Option<File> {
+    let stem = path.file_stem().map_or(&b""[..], OsStr::as_bytes);
+    let is_similar = |path: &PathBuf| {
+        let name = path.file_name().map_or(&b""[..], OsStr::as_bytes);
+        name.starts_with(stem)
+    };
+    let copies = neighbours(path, file).filter(is_similar);
+    copies
+        .filter_map(|path| File::open(path).ok())
+        .find(|copy| tail.is_in(copy))
 }
 
 struct Successor {
@@ -169,18 +204,6 @@ impl Follower {
         Ok(chunk)
     }
 
-    fn find_copy_made_before_truncation(&self) -> Option<File> {
-        let stem = self.path.file_stem().map_or(&b""[..], OsStr::as_bytes);
-        let is_similar = |path: &PathBuf| {
-            let name = path.file_name().map_or(&b""[..], OsStr::as_bytes);
-            name.starts_with(stem)
-        };
-        let copies = neighbours(&self.path, &self.file).filter(is_similar);
-        copies
-            .filter_map(|path| File::open(path).ok())
-            .find(|file| self.tail.is_in(file))
-    }
-
     fn find_successor(&self) -> Option<File> {
         let last = self.successors.back();
         let last = last.map_or(&self.file, |successor| &successor.file);
@@ -193,7 +216,7 @@ impl Follower {
     fn continue_after_truncation(&mut self) -> Result<Option<Event>> {
         let same = self.file.try_clone();
         let same = same.map_err(Error::file(Action::Open, &self.path))?;
-        if let Some(copy) = self.find_copy_made_before_truncation() {
+        if let Some(copy) = find_copy_made_before_truncation(&self.path, &self.file, &self.tail) {
             self.file = copy;
             self.successors.push_front(Successor {
                 file: same,
@@ -289,6 +312,24 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("olc-feed-{name}-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         folder
+    }
+
+    struct Broken;
+
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(ErrorKind::Other.into())
+        }
+    }
+
+    #[test]
+    fn all_that_waits_in_a_pipe_comes_together() {
+        let input = b"one\n".chain(&b"two\n"[..]).chain(Broken);
+        let mut pipe = Pipe::new(input, Path::new("pipe"));
+        thread::sleep(SILENCE);
+        let expected = Event::Data(b"one\ntwo\n".to_vec());
+        assert_eq!(pipe.next().unwrap(), expected);
+        assert!(pipe.next().is_err());
     }
 
     fn next_event(follower: &mut Follower) -> Event {

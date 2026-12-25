@@ -1,141 +1,94 @@
 //! The virtual directory with masked logs, as the kernel sees it through FUSE.
 
-use std::collections::HashMap;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use fuser::{
     Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo, InitFlags,
     KernelConfig, LockOwner, OpenAccMode, OpenFlags, ReplyAttr, ReplyData, ReplyDirectory,
-    ReplyEmpty, ReplyEntry, ReplyOpen, Request,
+    ReplyEmpty, ReplyEntry, ReplyOpen, Request, SessionACL,
 };
 
 use crate::error::{Action, Error, Result};
 use crate::language::tr;
-use crate::log::record::{Format, Layout};
-use crate::masking::engine::Engine;
-use crate::mounting::window::Window;
-use crate::reading::parallel::lock;
-use crate::reading::source::{FileId, Source};
+use crate::mounting::logs::{Learner, Log, Logs, Shown};
 
 const NO_CACHING: Duration = Duration::ZERO;
 
 type Answer<T> = std::result::Result<T, Errno>;
 
-pub(crate) struct Log {
-    pub(crate) name: OsString,
-    pub(crate) path: PathBuf,
-}
-
 pub(crate) struct Folder {
-    logs: Vec<Log>,
-    engine: Arc<Engine>,
-    format: Option<Format>,
-    ahead: usize,
+    logs: Arc<Logs>,
+    _learner: Learner,
+    access: Access,
     prints_errors: bool,
     owner: (u32, u32),
     born: SystemTime,
-    nodes: Mutex<Nodes>,
 }
 
-struct Node {
-    window: Arc<Window>,
-    log_id: FileId,
-    users: usize,
+/// Who may read the masked logs.
+#[derive(Clone, Copy)]
+pub(crate) enum Access {
+    Owner,
+    Everyone,
 }
 
-struct Nodes {
-    files: HashMap<u64, Node>,
-    current: HashMap<OsString, u64>,
-    next: u64,
+impl Access {
+    pub(crate) fn session(self) -> SessionACL {
+        match self {
+            Self::Owner => SessionACL::Owner,
+            Self::Everyone => SessionACL::All,
+        }
+    }
+
+    fn of_folder(self) -> u16 {
+        match self {
+            Self::Owner => 0o500,
+            Self::Everyone => 0o555,
+        }
+    }
+
+    fn of_file(self) -> u16 {
+        match self {
+            Self::Owner => 0o400,
+            Self::Everyone => 0o444,
+        }
+    }
 }
 
 impl Folder {
-    pub(crate) fn new(
-        logs: Vec<Log>,
-        engine: Engine,
-        format: Option<Format>,
-        ahead: usize,
-        prints_errors: bool,
-    ) -> Result<Self> {
-        let nodes = Nodes {
-            files: HashMap::new(),
-            current: HashMap::new(),
-            next: INodeNo::ROOT.0 + 1,
-        };
+    pub(crate) fn new(logs: Logs, access: Access, prints_errors: bool) -> Result<Self> {
+        let logs = Arc::new(logs);
         Ok(Self {
+            _learner: Learner::start(Arc::clone(&logs)),
             logs,
-            engine: Arc::new(engine),
-            format,
-            ahead,
+            access,
             prints_errors,
             owner: process_owner()?,
             born: SystemTime::now(),
-            nodes: Mutex::new(nodes),
         })
     }
 
-    fn current(&self, log: &Log) -> Result<u64> {
-        let metadata = fs::metadata(&log.path).map_err(Error::file(Action::Open, &log.path))?;
-        let mut nodes = lock(&self.nodes);
-        let number = nodes.current.get(&log.name).copied();
-        let old = number.and_then(|number| Some((number, nodes.files.get(&number)?)));
-        let mut layout_before_rotation = None;
-        if let Some((number, node)) = old {
-            if node.log_id == FileId::of(&metadata) {
-                return Ok(number);
-            }
-            layout_before_rotation = Some(node.window.layout());
-        }
-        let window = self.open_log(log, layout_before_rotation)?;
-        let node = Node {
-            log_id: FileId::of(&window.metadata()?),
-            window: Arc::new(window),
-            users: 0,
-        };
-        let next = nodes.next;
-        nodes.next += 1;
-        nodes.files.insert(next, node);
-        nodes.current.insert(log.name.clone(), next);
-        nodes.forget_unused();
-        Ok(next)
-    }
-
-    fn open_log(&self, log: &Log, layout_before_rotation: Option<Layout>) -> Result<Window> {
-        let mut source = Source::open(&log.path)?;
-        refuse_archive(&source)?;
-        source.layout = match layout_before_rotation {
-            Some(before) if source.layout.format == Format::Plain => before,
-            _ => source.layout,
-        };
-        let window = Window::new(source, self.format, Arc::clone(&self.engine), self.ahead);
-        Ok(if layout_before_rotation.is_some() {
-            window.into_live()
-        } else {
-            window
-        })
-    }
-
-    fn window(&self, number: INodeNo) -> Answer<Arc<Window>> {
-        let nodes = lock(&self.nodes);
-        let node = nodes.files.get(&number.0).ok_or(Errno::ESTALE)?;
-        Ok(Arc::clone(&node.window))
+    /// Finds the file once the secrets of all logs are known.
+    fn shown(&self, number: INodeNo) -> Answer<Arc<Shown>> {
+        self.logs.catch_up();
+        self.logs.file(number.0).ok_or(Errno::ESTALE)
     }
 
     fn file(&self, number: INodeNo) -> Answer<FileAttr> {
-        let window = self.window(number)?;
+        let window = &self.shown(number)?.window;
         let size = window.visible_size().map_err(|error| self.report(error))?;
         let metadata = window.metadata().map_err(|error| self.report(error))?;
         Ok(FileAttr {
             size,
             blocks: size.div_ceil(512),
             kind: FileType::RegularFile,
-            perm: 0o400,
+            perm: self.access.of_file(),
             nlink: 1,
             ..self.attributes(number, metadata.modified().unwrap_or(self.born))
         })
@@ -151,7 +104,7 @@ impl Folder {
             ctime: time,
             crtime: time,
             kind: FileType::Directory,
-            perm: 0o500,
+            perm: self.access.of_folder(),
             nlink: 2,
             uid: self.owner.0,
             gid: self.owner.1,
@@ -175,8 +128,8 @@ impl Folder {
 
     fn find(&self, parent: INodeNo, name: &OsStr) -> Answer<FileAttr> {
         let is_wanted = |log: &&Log| parent == INodeNo::ROOT && log.name == name;
-        let log = self.logs.iter().find(is_wanted).ok_or(Errno::ENOENT)?;
-        let number = self.current(log).map_err(|error| self.report(error))?;
+        let log = self.logs.list.iter().find(is_wanted).ok_or(Errno::ENOENT)?;
+        let number = self.logs.current(log).map_err(|error| self.report(error))?;
         self.file(INodeNo(number))
     }
 }
@@ -194,28 +147,6 @@ fn allow_memory_mapping(config: &mut KernelConfig) {
         InitFlags::FUSE_AUTO_INVAL_DATA,
     ] {
         let _ = config.add_capabilities(wanted);
-    }
-}
-
-pub(crate) fn refuse_archive(source: &Source) -> Result<()> {
-    if source.packing.is_none() {
-        return Ok(());
-    }
-    let path = source.path.display();
-    Err(Error::Invalid(tr!(
-        "{path} – архів, його не можна читати з довільного місця; для архівів є stream і \
-            clean",
-        "{path} is an archive, it cannot be read from any place; for archives there are \
-            stream and clean"
-    )))
-}
-
-impl Nodes {
-    fn forget_unused(&mut self) {
-        let current = &self.current;
-        self.files.retain(|number, node| {
-            node.users > 0 || current.values().any(|current| current == number)
-        });
     }
 }
 
@@ -261,11 +192,10 @@ impl Filesystem for Folder {
         if flags.acc_mode() != OpenAccMode::O_RDONLY {
             return reply.error(Errno::EROFS);
         }
-        let mut nodes = lock(&self.nodes);
-        let Some(node) = nodes.files.get_mut(&number.0) else {
+        let Some(file) = self.logs.file(number.0) else {
             return reply.error(Errno::ESTALE);
         };
-        node.users += 1;
+        file.open();
         reply.opened(FileHandle(0), FopenFlags::FOPEN_DIRECT_IO);
     }
 
@@ -280,8 +210,8 @@ impl Filesystem for Folder {
         _lock_owner: Option<LockOwner>,
         reply: ReplyData,
     ) {
-        let text = self.window(number).and_then(|window| {
-            let text = window.read(offset, size as usize);
+        let text = self.shown(number).and_then(|file| {
+            let text = file.window.read(offset, size as usize);
             text.map_err(|error| self.report(error))
         });
         match text {
@@ -300,11 +230,9 @@ impl Filesystem for Folder {
         _flush: bool,
         reply: ReplyEmpty,
     ) {
-        let mut nodes = lock(&self.nodes);
-        if let Some(node) = nodes.files.get_mut(&number.0) {
-            node.users = node.users.saturating_sub(1);
+        if let Some(file) = self.logs.file(number.0) {
+            file.close();
         }
-        nodes.forget_unused();
         reply.ok();
     }
 
@@ -320,8 +248,8 @@ impl Filesystem for Folder {
             return reply.error(Errno::ENOTDIR);
         }
         let dots = [".", ".."].map(|name| (number.0, FileType::Directory, OsStr::new(name)));
-        let logs = self.logs.iter().filter_map(|log| {
-            let number = self.current(log).ok()?;
+        let logs = self.logs.list.iter().filter_map(|log| {
+            let number = self.logs.current(log).ok()?;
             Some((number, FileType::RegularFile, log.name.as_os_str()))
         });
         let start = usize::try_from(offset).unwrap_or(usize::MAX);
@@ -337,20 +265,24 @@ impl Filesystem for Folder {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::OpenOptions;
+    use std::fs::{File, OpenOptions};
     use std::io::Write;
+    use std::os::unix::fs::FileExt;
     use std::os::unix::net::UnixDatagram;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
+    use std::time::Instant;
 
-    use fuser::{Config, Session, SessionACL};
+    use fuser::{Config, Session};
 
     use super::*;
     use crate::bytes::Bytes;
     use crate::config::Settings;
-    use crate::log::prefix::Prefix;
     use crate::masking::mask::{Key, Mode};
     use crate::reading::archive::Packing;
-    use crate::reading::feed::SILENCE;
+    use crate::reading::feed::{FAREWELL, SILENCE};
+    use crate::reading::source::Source;
 
     const LOOKUP: u32 = 1;
     const GETATTR: u32 = 3;
@@ -362,6 +294,8 @@ mod tests {
     const DESTROY: u32 = 38;
     const RECORD: &str = "2026-12-22 16:05:02,100 27 INFO db odoo.x: password=hunter2\n";
     const MASKED: &str = "2026-12-22 16:05:02,100 27 INFO db odoo.x: password=*******\n";
+    const NEW: &str = "Newpass2025y";
+    const LEARNING: Duration = Duration::from_millis(400);
 
     struct Kernel {
         socket: UnixDatagram,
@@ -432,22 +366,53 @@ mod tests {
         u64::from_ne_bytes(text.cut(start, start + 8).try_into().unwrap())
     }
 
+    fn record(text: &str) -> String {
+        format!("2026-12-22 16:05:02,100 27 INFO db odoo.x: {text}\n")
+    }
+
+    fn append(path: &Path, text: &str) {
+        let mut file = OpenOptions::new().append(true).open(path).unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+    }
+
+    struct Place(PathBuf);
+
+    impl Place {
+        fn new(name: &str) -> Self {
+            let folder = std::env::temp_dir().join(format!("olc-{name}-{}", std::process::id()));
+            fs::create_dir_all(&folder).unwrap();
+            Self(folder)
+        }
+
+        fn folder(&self, names: &[&str], access: Access) -> Folder {
+            let sources = names.iter().map(|name| Source::open(&self.0.join(name)));
+            let settings = Settings::load(None, None).unwrap();
+            let engine = settings.engine(Mode::SameLength, &Key::random().unwrap());
+            let sources = sources.map(|source| source.unwrap()).collect();
+            let logs = Logs::new(sources, engine.unwrap(), None, 2).unwrap();
+            Folder::new(logs, access, false).unwrap()
+        }
+    }
+
+    impl Drop for Place {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
     fn with_folder(name: &str, text: &str, check: impl FnOnce(&mut Kernel, &PathBuf)) {
-        let place = std::env::temp_dir().join(format!("olc-{name}-{}", std::process::id()));
-        fs::create_dir_all(&place).unwrap();
-        let path = place.join("odoo.log");
+        let place = Place::new(name);
+        let path = place.0.join("odoo.log");
         fs::write(&path, text).unwrap();
-        let settings = Settings::load(None, None).unwrap();
-        let engine = settings.engine(Mode::SameLength, &Key::random().unwrap());
-        let log = Log {
-            name: "odoo.log".into(),
-            path: path.clone(),
-        };
-        let folder = Folder::new(vec![log], engine.unwrap(), None, 2, false).unwrap();
+        let folder = place.folder(&["odoo.log"], Access::Owner);
+        serve(folder, |kernel| check(kernel, &path));
+    }
+
+    fn serve(folder: Folder, check: impl FnOnce(&mut Kernel)) {
         let (kernel, device) = UnixDatagram::pair().unwrap();
         let server = thread::spawn(move || {
-            let config = Config::default();
-            let session = Session::from_fd(folder, device.into(), SessionACL::Owner, config);
+            let (config, access) = (Config::default(), folder.access.session());
+            let session = Session::from_fd(folder, device.into(), access, config);
             session.unwrap().run().unwrap();
         });
         let mut kernel = Kernel {
@@ -463,10 +428,9 @@ mod tests {
         kernel
             .ask(INIT, 0, &[version, vec![0; 48]].concat())
             .unwrap();
-        check(&mut kernel, &path);
+        check(&mut kernel);
         kernel.ask(DESTROY, 0, &[]).unwrap();
         server.join().unwrap();
-        fs::remove_dir_all(&place).unwrap();
     }
 
     #[test]
@@ -566,6 +530,7 @@ mod tests {
             kernel.wait_for_size(old, RECORD.len() * 2);
             assert_eq!(kernel.read(old, 0, 4096).unwrap(), MASKED.repeat(2));
             kernel.ask(RELEASE, old, &[0; 24]).unwrap();
+            thread::sleep(FAREWELL + LEARNING);
             assert_eq!(kernel.size(old), Err(116));
         });
     }
@@ -596,21 +561,209 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_log_after_rotation_keeps_the_layout() {
-        let path = std::env::temp_dir().join(format!("olc-empty-{}", std::process::id()));
-        fs::write(&path, "").unwrap();
-        let log = Log {
-            name: "odoo.log".into(),
-            path: path.clone(),
-        };
-        let engine = Settings::default().engine(Mode::SameLength, &Key::random().unwrap());
-        let folder = Folder::new(Vec::new(), engine.unwrap(), None, 0, false).unwrap();
-        let layout = Layout {
-            format: Format::Text,
-            prefix: Prefix::Compose,
-        };
-        let window = folder.open_log(&log, Some(layout));
-        fs::remove_file(&path).unwrap();
-        assert_eq!(window.unwrap().layout(), layout);
+    fn everyone_sees_the_logs_if_it_is_allowed() {
+        for (access, of_folder, of_file) in [
+            (Access::Owner, 0o40_500, 0o100_400),
+            (Access::Everyone, 0o40_555, 0o100_444),
+        ] {
+            let place = Place::new("access");
+            fs::write(place.0.join("odoo.log"), RECORD).unwrap();
+            serve(place.folder(&["odoo.log"], access), |kernel| {
+                let (node, _) = kernel.lookup("odoo.log").unwrap();
+                for (node, expected) in [(1, of_folder), (node, of_file)] {
+                    let attributes = kernel.ask(GETATTR, node, &[0; 16]).unwrap();
+                    let mode = u32::from_ne_bytes(attributes[76..80].try_into().unwrap());
+                    assert_eq!(mode, expected, "{mode:o}");
+                }
+                kernel.user += 1;
+                let is_open = matches!(access, Access::Everyone);
+                assert_eq!(kernel.lookup("odoo.log").is_ok(), is_open);
+            });
+        }
+    }
+
+    #[test]
+    fn a_secret_is_learned_through_rotations_while_nobody_reads() {
+        with_folder("unread", RECORD, |kernel, path| {
+            for number in 0..4 {
+                append(path, &record(&format!("password={}", secret(number))));
+                fs::rename(path, path.with_extension(format!("log.{number}"))).unwrap();
+                fs::write(path, RECORD).unwrap();
+                thread::sleep(LEARNING);
+            }
+            append(path, &record(&format!("password={}", secret(4))));
+            thread::sleep(LEARNING);
+            fs::write(path, "").unwrap();
+            thread::sleep(LEARNING);
+            let mentions: String = (0..5).map(|number| secret(number) + " ").collect();
+            append(path, &record(&mentions));
+            thread::sleep(SILENCE * 2);
+            let (node, size) = kernel.lookup("odoo.log").unwrap();
+            assert_eq!(size, record(&mentions).len() as u64);
+            let text = kernel.read(node, 0, 4096).unwrap();
+            assert_eq!(text.len(), record(&mentions).len());
+            assert!(!text.contains("Newpass"), "{text}");
+        });
+    }
+
+    #[test]
+    fn records_written_to_the_old_file_after_rotation_are_learned() {
+        with_folder("late", RECORD, |kernel, path| {
+            let mut old = OpenOptions::new().append(true).open(path).unwrap();
+            fs::rename(path, path.with_extension("log.1")).unwrap();
+            fs::write(path, record(&format!("again {NEW}"))).unwrap();
+            thread::sleep(SILENCE * 2);
+            let (node, _) = kernel.lookup("odoo.log").unwrap();
+            assert!(kernel.read(node, 0, 4096).unwrap().contains(NEW));
+            let late = record(&format!("password={NEW}"));
+            old.write_all(late.as_bytes()).unwrap();
+            assert!(!kernel.read(node, 0, 4096).unwrap().contains(NEW));
+        });
+    }
+
+    #[test]
+    fn a_file_opened_before_rotation_hides_what_the_new_one_reveals() {
+        let text = record(&format!("sent {NEW}"));
+        with_folder("opened-secret", &text, |kernel, path| {
+            let (old, _) = kernel.lookup("odoo.log").unwrap();
+            kernel.wait_for_size(old, text.len());
+            kernel.ask(OPEN, old, &[0; 8]).unwrap();
+            assert_eq!(kernel.read(old, 0, 4096).unwrap(), text);
+            fs::rename(path, path.with_extension("log.1")).unwrap();
+            fs::write(path, record(&format!("password={NEW}"))).unwrap();
+            let shown = kernel.read(old, 0, 4096).unwrap();
+            assert_eq!(shown.len(), text.len());
+            assert!(!shown.contains(NEW), "{shown}");
+        });
+    }
+
+    #[test]
+    fn logs_share_the_dictionary() {
+        let place = Place::new("shared");
+        let names = ["one.log", "two.log"];
+        for name in names {
+            fs::write(place.0.join(name), RECORD).unwrap();
+        }
+        serve(place.folder(&names, Access::Owner), |kernel| {
+            let mention = record(&format!("again {NEW}"));
+            append(&place.0.join("two.log"), &mention);
+            let (two, _) = kernel.lookup("two.log").unwrap();
+            kernel.wait_for_size(two, RECORD.len() + mention.len());
+            assert!(kernel.read(two, 0, 4096).unwrap().contains(NEW));
+            append(
+                &place.0.join("one.log"),
+                &record(&format!("password={NEW}")),
+            );
+            let shown = kernel.read(two, 0, 4096).unwrap();
+            assert_eq!(shown.len(), RECORD.len() + mention.len());
+            assert!(!shown.contains(NEW), "{shown}");
+        });
+    }
+
+    #[test]
+    fn the_learning_ends_with_the_session() {
+        let place = Place::new("ending");
+        fs::write(place.0.join("odoo.log"), RECORD).unwrap();
+        let folder = place.folder(&["odoo.log"], Access::Owner);
+        let logs = Arc::downgrade(&folder.logs);
+        serve(folder, |_| assert!(logs.upgrade().is_some()));
+        assert!(logs.upgrade().is_none());
+    }
+
+    fn secret(number: usize) -> String {
+        format!("Newpass{number:07}y")
+    }
+
+    /// Writes a mention of every secret before and after the record that reveals it.
+    fn write_secrets(path: &Path, written: &AtomicUsize, rotates: bool, time: Duration) {
+        let start = Instant::now();
+        let mut file = OpenOptions::new().append(true).open(path).unwrap();
+        for number in 1.. {
+            if start.elapsed() > time {
+                return;
+            }
+            let secret = secret(number);
+            let mention = record(&format!("sent {secret} and"));
+            let reveal = record(&format!("{{'password': '{secret}'}}"));
+            let text = format!("{mention}{reveal}{mention}");
+            file.write_all(text.as_bytes()).unwrap();
+            written.store(number, Ordering::Release);
+            if rotates && number % 500 == 0 {
+                let old = path.with_extension(format!("log.{number}"));
+                fs::rename(path, old).unwrap();
+                file = File::create(path).unwrap();
+            }
+            if number % 20 == 0 {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    fn open_secrets(text: &[u8]) -> impl Iterator<Item = usize> {
+        let places = memchr::memmem::find_iter(text, b"Newpass");
+        places.filter_map(|place| {
+            let number = text.get(place + 7..place + 14)?;
+            std::str::from_utf8(number).ok()?.parse().ok()
+        })
+    }
+
+    fn read_while_written(folder: &Folder, path: &Path, written: &AtomicUsize, seed: usize) {
+        let original = File::open(path).unwrap();
+        let mut place = seed;
+        while written.load(Ordering::Acquire) < usize::MAX {
+            let file = folder.find(INodeNo::ROOT, "odoo.log".as_ref());
+            let Ok(file) = file else { continue };
+            place = place.wrapping_mul(6_364_136_223_846_793_005) + seed;
+            let from_end = (place >> 20)
+                % if seed.is_multiple_of(2) {
+                    100_000
+                } else {
+                    9 << 20
+                };
+            let offset = file.size.saturating_sub(from_end as u64);
+            let known = written.load(Ordering::Acquire);
+            let Ok(shown) = folder.shown(file.ino) else {
+                continue;
+            };
+            let text = shown.window.read(offset, 128 << 10).unwrap();
+            if known < usize::MAX {
+                let least = open_secrets(&text).min();
+                assert!(least.is_none_or(|least| least > known), "{least:?} {known}");
+            }
+            assert!(text.len() as u64 >= (file.size - offset).min(128 << 10));
+            let is_same = shown.window.metadata().unwrap().ino() == original_number(&original);
+            let mut expected = vec![0; text.len()];
+            if is_same {
+                original.read_exact_at(&mut expected, offset).unwrap();
+                let breaks = |text: &[u8]| memchr::memchr_iter(b'\n', text).collect::<Vec<_>>();
+                assert_eq!(breaks(&text), breaks(&expected));
+            }
+        }
+    }
+
+    fn original_number(file: &File) -> u64 {
+        file.metadata().unwrap().ino()
+    }
+
+    #[test]
+    fn no_known_secret_is_shown_while_the_log_is_written_fast() {
+        for rotates in [false, true] {
+            let place = Place::new("race");
+            let path = place.0.join("odoo.log");
+            let old_mentions =
+                (1..70_000).map(|number| record(&format!("sent {}", secret(number))));
+            fs::write(&path, old_mentions.collect::<String>()).unwrap();
+            let folder = place.folder(&["odoo.log"], Access::Owner);
+            let written = AtomicUsize::new(0);
+            thread::scope(|scope| {
+                for seed in 1..=5 {
+                    let (folder, path, written) = (&folder, &path, &written);
+                    scope.spawn(move || read_while_written(folder, path, written, seed));
+                }
+                write_secrets(&path, &written, rotates, Duration::from_secs(3));
+                let count = written.swap(usize::MAX, Ordering::AcqRel);
+                assert!(count > 500, "{count}");
+            });
+        }
     }
 }

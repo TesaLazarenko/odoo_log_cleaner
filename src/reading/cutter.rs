@@ -85,6 +85,19 @@ impl Cutter {
         }
     }
 
+    /// Adds the complete lines after the block, to learn their secrets before it is shown.
+    pub(crate) fn add_next_lines(&self, block: &mut Block) {
+        if block.data.len() > block.core.end {
+            return;
+        }
+        let next = self.pending();
+        let mut end = memrchr(b'\n', next).map_or(0, |found| found + 1);
+        while end > 0 && self.layout.prefix.is_partial(last_line(next.cut(0, end))) {
+            end = next.line_start(end - 1);
+        }
+        block.data.extend_from_slice(next.cut(0, end));
+    }
+
     /// Returns all complete lines; the beginning of their record is kept as context.
     pub(crate) fn complete_lines(&mut self) -> Option<Block> {
         self.search();
@@ -100,9 +113,7 @@ impl Cutter {
     ///
     /// A long line that Docker has written as several ones may go on there.
     pub(crate) fn end_file(&mut self) -> Option<Block> {
-        let line_break = self.data.len().saturating_sub(1);
-        let last_line = self.data.cut(self.data.line_start(line_break), line_break);
-        let is_continued = self.layout.prefix.is_partial(last_line);
+        let is_continued = self.layout.prefix.is_partial(last_line(&self.data));
         let rest = if is_continued && self.data.ends_with(b"\n") {
             self.complete_lines()
         } else {
@@ -180,6 +191,11 @@ impl Cutter {
     }
 }
 
+fn last_line(text: &[u8]) -> &[u8] {
+    let line_break = text.len().saturating_sub(1);
+    text.cut(text.line_start(line_break), line_break)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,6 +225,27 @@ mod tests {
         assert!(cutter.cut(1).unwrap().is_none());
         assert_eq!(core(&cutter.rest().unwrap()), TWO);
         assert!(cutter.rest().is_none());
+    }
+
+    #[test]
+    fn complete_lines_after_a_block_are_added() {
+        let next = format!("{TWO}  more\n");
+        let mut whole = cutter(&format!("{ONE}{next}  par"));
+        let mut block = whole.cut(1).unwrap().unwrap();
+        whole.add_next_lines(&mut block);
+        assert_eq!(core(&block), ONE);
+        assert_eq!(block.data, format!("{ONE}{next}").as_bytes());
+        assert_eq!(core(&whole.rest().unwrap()), format!("{next}  par"));
+    }
+
+    #[test]
+    fn lines_cut_by_docker_are_not_added() {
+        let line = |mark: &str, text: &str| format!("2026-12-22T16:05:02Z stderr {mark} {text}");
+        let one = line("F", TWO);
+        let mut cutter = cutter(&format!("{one}{}", line("P", TWO)));
+        let mut block = cutter.cut(1).unwrap().unwrap();
+        cutter.add_next_lines(&mut block);
+        assert_eq!(block.data, one.as_bytes());
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, ValueHint};
 
-use super::{check_filter, clean_blocks, key, learn, warn_full};
+use super::{check_filter, clean_blocks, key, learn};
 use crate::bytes::{Bytes, count_lines};
 use crate::cli::{ReadOptions, RuleOptions, choose_mode};
 use crate::error::{Action, Error, Result};
@@ -18,7 +18,7 @@ use crate::masking::engine::{Block, Engine};
 use crate::masking::mask::Mode;
 use crate::reading::cutter::Cutter;
 use crate::reading::feed::{Event, Feed, Follower, Pipe, Reading};
-use crate::reading::source::{SAMPLE, Source};
+use crate::reading::source::{CHUNK, SAMPLE, Source};
 use crate::reading::text::too_long;
 
 #[derive(Debug, Args)]
@@ -131,7 +131,9 @@ fn stream_file(
     if options.two_pass {
         let threads = options.read.threads();
         learn(&mut engine, std::slice::from_ref(&source), threads)?;
-        if !options.follow {
+        if options.follow {
+            learn_growth(&engine, &source)?;
+        } else {
             return clean_blocks(&engine, &source, threads, None, |text, _| {
                 Ok(output.write_all(text)?)
             })
@@ -150,6 +152,27 @@ fn stream_file(
         path,
         input: source.reader()?,
     })
+}
+
+/// Learns what was written to the log during the first pass.
+fn learn_growth(engine: &Engine, source: &Source) -> Result<()> {
+    let mut input = source.growth()?;
+    let mut cutter = Cutter::new(source.layout);
+    loop {
+        let count = cutter.read_from(&mut input, CHUNK);
+        let is_over = count.map_err(Error::file(Action::Read, &source.path))? == 0;
+        let block = if is_over {
+            cutter.complete_lines()
+        } else {
+            cutter.cut(1).map_err(|_| too_long(&source.path))?
+        };
+        if let Some(block) = block {
+            engine.learn_new(&block, source.layout);
+        }
+        if is_over {
+            return Ok(());
+        }
+    }
 }
 
 fn stream_pipe(
@@ -199,7 +222,6 @@ struct Stream<'a> {
     chosen_format: Option<Format>,
     undecided: Option<Undecided>,
     is_line_open: bool,
-    is_warned: bool,
 }
 
 impl<'a> Stream<'a> {
@@ -212,7 +234,6 @@ impl<'a> Stream<'a> {
             chosen_format: None,
             undecided: None,
             is_line_open: false,
-            is_warned: false,
         }
     }
 
@@ -241,7 +262,6 @@ impl<'a> Stream<'a> {
                 }
                 Event::End => {
                     self.decide(true)?;
-                    self.write_records()?;
                     let block = self.cutter.rest();
                     return self.write(block);
                 }
@@ -253,10 +273,11 @@ impl<'a> Stream<'a> {
         self.decide(false)?;
         while self.undecided.is_none() {
             let block = self.cutter.cut(1).map_err(|_| too_long(&self.path))?;
-            if block.is_none() {
+            let Some(mut block) = block else {
                 break;
-            }
-            self.write(block)?;
+            };
+            self.cutter.add_next_lines(&mut block);
+            self.write(Some(block))?;
         }
         Ok(())
     }
@@ -301,10 +322,34 @@ impl<'a> Stream<'a> {
         if let Some(last) = text.last() {
             self.is_line_open = *last != b'\n';
         }
-        if self.engine.is_dictionary_full() && !self.is_warned {
-            warn_full(self.engine.known_count());
-            self.is_warned = true;
-        }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::config::Settings;
+    use crate::masking::mask::Key;
+
+    #[test]
+    fn secrets_written_during_the_first_pass_are_learnt() {
+        let path = std::env::temp_dir().join(format!("olc-growth-{}", std::process::id()));
+        let record = |text: &str| format!("2026-12-22 16:26:04,108 34 INFO db a.b: {text}\n");
+        let mut log = File::create(&path).unwrap();
+        let cut_record = record("one") + "2026-12-22 16:26:04,108 34 INFO db a.b: token=Zx81mKq2";
+        log.write_all(cut_record.as_bytes()).unwrap();
+        let source = Source::open(&path).unwrap();
+        let rest = "0vTr\n".to_owned() + &record("two") + &record("token=Yw92nLr31wUs");
+        log.write_all(rest.as_bytes()).unwrap();
+        let key = Key::random().unwrap();
+        let engine = Settings::default().engine(Mode::Redact, &key).unwrap();
+        let result = learn_growth(&engine, &source);
+        fs::remove_file(&path).unwrap();
+        assert!(result.is_ok());
+        assert!(engine.knows(b"Zx81mKq20vTr") && engine.knows(b"Yw92nLr31wUs"));
+        assert!(!engine.knows(b"Zx81mKq2"));
     }
 }

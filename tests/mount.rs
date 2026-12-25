@@ -5,6 +5,7 @@ mod common;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -14,6 +15,9 @@ use common::{LOGS, TestFolder, olc, read_sample, sample};
 
 const RECORD: &str = "2026-12-22 16:05:02,100 27 INFO db odoo.x: password=hunter2\n";
 const MASKED: &str = "2026-12-22 16:05:02,100 27 INFO db odoo.x: password=*******\n";
+const NEW: &str = "Newpass2025y";
+/// Longer than the pause of the learner and the silence after which a record counts as complete.
+const LEARNING: Duration = Duration::from_millis(500);
 
 fn has_fuse() -> bool {
     let is_found = Path::new("/dev/fuse").exists();
@@ -61,6 +65,15 @@ fn wait_for(path: &str, text: &str) {
         thread::sleep(Duration::from_millis(10));
     }
     panic!("{path}: {:?}", fs::read_to_string(path));
+}
+
+fn record(text: &str) -> String {
+    format!("2026-12-22 16:05:02,100 27 INFO db odoo.x: {text}\n")
+}
+
+fn append(path: &str, text: &str) {
+    let mut file = OpenOptions::new().append(true).open(path).unwrap();
+    file.write_all(text.as_bytes()).unwrap();
 }
 
 #[test]
@@ -130,6 +143,118 @@ fn a_live_log_grows_and_rotates() {
     fs::write(&log, RECORD.repeat(3)).unwrap();
     wait_for(&view, &MASKED.repeat(3));
     mount.unmount();
+}
+
+#[test]
+fn a_new_secret_is_hidden_also_in_older_records() {
+    let folder = TestFolder::new("mount-new-secret");
+    let mention = record(&format!("sent {NEW}"));
+    let log = folder.write("odoo.log", &mention);
+    let Some(mount) = Mount::new(&folder, &["odoo.log", "view"]) else {
+        return;
+    };
+    wait_for(&folder.path_of("view/odoo.log"), &mention);
+    let news = record(&format!("{{'password': '{NEW}'}}")) + &record(&format!("again {NEW}"));
+    append(&log, &news);
+    assert!(!folder.read("view/odoo.log").contains(NEW));
+    thread::sleep(LEARNING);
+    let shown = folder.read("view/odoo.log");
+    assert!(!shown.contains(NEW), "{shown}");
+    assert_eq!(shown.len(), mention.len() + news.len());
+    mount.unmount();
+}
+
+#[test]
+fn secrets_are_learned_through_rotations_while_nobody_reads() {
+    let folder = TestFolder::new("mount-unread");
+    let log = folder.write("odoo.log", RECORD);
+    let Some(mount) = Mount::new(&folder, &["odoo.log", "view"]) else {
+        return;
+    };
+    let secret = |number: usize| format!("Newpass{number:04}y");
+    for number in 0..3 {
+        append(&log, &record(&format!("password={}", secret(number))));
+        fs::rename(&log, folder.path_of(&format!("odoo.log.{number}"))).unwrap();
+        fs::write(&log, RECORD).unwrap();
+        thread::sleep(LEARNING);
+    }
+    append(&log, &record(&format!("password={}", secret(3))));
+    fs::copy(&log, folder.path_of("odoo.log.3")).unwrap();
+    fs::write(&log, "").unwrap();
+    thread::sleep(LEARNING);
+    let mentions: String = (0..4).map(|number| secret(number) + " ").collect();
+    append(&log, &record(&mentions));
+    thread::sleep(LEARNING);
+    let shown = folder.read("view/odoo.log");
+    assert_eq!(shown.len(), record(&mentions).len());
+    assert!(!shown.contains("Newpass"), "{shown}");
+    mount.unmount();
+}
+
+#[test]
+fn a_file_opened_before_rotation_hides_the_secrets_of_the_new_one() {
+    let folder = TestFolder::new("mount-opened");
+    let mention = record(&format!("sent {NEW}"));
+    let log = folder.write("odoo.log", &mention);
+    let Some(mount) = Mount::new(&folder, &["odoo.log", "view"]) else {
+        return;
+    };
+    let view = folder.path_of("view/odoo.log");
+    wait_for(&view, &mention);
+    let mut file = File::open(&view).unwrap();
+    fs::rename(&log, folder.path_of("odoo.log.1")).unwrap();
+    fs::write(&log, record(&format!("password={NEW}"))).unwrap();
+    let mut shown = String::new();
+    file.read_to_string(&mut shown).unwrap();
+    assert_eq!(shown.len(), mention.len());
+    assert!(!shown.contains(NEW), "{shown}");
+    drop(file);
+    mount.unmount();
+}
+
+#[test]
+fn several_logs_share_the_dictionary() {
+    let folder = TestFolder::new("mount-shared");
+    let one = folder.write("one.log", RECORD);
+    let mention = record(&format!("sent {NEW}"));
+    folder.write("two.log", &mention);
+    let Some(mount) = Mount::new(&folder, &["one.log", "two.log", "view"]) else {
+        return;
+    };
+    wait_for(&folder.path_of("view/two.log"), &mention);
+    append(&one, &record(&format!("password={NEW}")));
+    let shown = folder.read("view/two.log");
+    assert_eq!(shown.len(), mention.len());
+    assert!(!shown.contains(NEW), "{shown}");
+    mount.unmount();
+}
+
+/// An ordinary user may lack the permission for it, and then must be told where to get it.
+#[test]
+fn everyone_may_read_the_view_only_if_it_is_allowed() {
+    if !has_fuse() {
+        return;
+    }
+    let folder = TestFolder::new("mount-access");
+    folder.write("odoo.log", RECORD);
+    let mode = |name: &str| {
+        let data = fs::metadata(folder.path_of(name)).unwrap();
+        data.permissions().mode() & 0o777
+    };
+    let mount = Mount::new(&folder, &["odoo.log", "view"]).unwrap();
+    assert_eq!((mode("view"), mode("view/odoo.log")), (0o500, 0o400));
+    mount.unmount();
+    let output = folder.run(&["mount", "--allow-other", "odoo.log", "view"], "");
+    if output.status.success() {
+        let mount = Mount { folder: &folder };
+        assert_eq!((mode("view"), mode("view/odoo.log")), (0o555, 0o444));
+        mount.unmount();
+    } else {
+        let shown = String::from_utf8_lossy(&output.stderr);
+        assert!(shown.contains("user_allow_other"), "{shown}");
+        assert!(shown.contains("/etc/fuse.conf"), "{shown}");
+        assert!(shown.contains("--allow-other"), "{shown}");
+    }
 }
 
 #[test]

@@ -121,23 +121,151 @@ fn every_source_gives_the_same() {
     }
 }
 
+const SECRET: &str = "Zx81mKq20vTr";
+
+fn redacted(text: &str) -> String {
+    text.replace(SECRET, "[TOKEN]")
+}
+
 #[test]
 fn a_secret_is_hidden_after_it_was_seen() {
     let folder = TestFolder::new("learning");
-    let secret = "Zx81mKq20vTr";
-    let before = record(1, &format!("sent {secret}"));
-    let text = [
-        before.clone(),
-        record(2, &format!("token={secret}")),
-        record(3, &format!("got {secret}")),
+    let (live, mut stdin) = Live::start(&folder, &["stream", "--mode", "redact"]);
+    let before = record(1, &format!("sent {SECRET}"));
+    stdin.write_all(before.as_bytes()).unwrap();
+    assert_eq!(live.next_lines(1), before);
+    let after = record(2, &format!("token={SECRET}")) + &record(3, &format!("got {SECRET}"));
+    stdin.write_all(after.as_bytes()).unwrap();
+    assert_eq!(live.next_lines(2), redacted(&after));
+    let log = folder.write("a.log", &(before + &after));
+    let output = folder.expect(0, &["stream", "--two-pass", &log]);
+    assert!(!output.contains(SECRET));
+}
+
+/// Puts the text into the lines of every program that may write the log.
+fn wrapped(text: &str) -> Vec<String> {
+    let wrap = |start: &str, end: &str| {
+        let lines = text.lines().map(|line| format!("{start}{line}{end}\n"));
+        lines.collect::<String>()
+    };
+    vec![
+        text.to_owned(),
+        wrap("odoo-1  | ", ""),
+        wrap("2026-12-22T16:05:02.1Z stderr F ", ""),
+        wrap("Dec 22 16:05:02 web odoo[27]: ", ""),
+        wrap(
+            "{\"log\":\"",
+            "\\n\",\"stream\":\"stderr\",\"time\":\"2026-12-22T16:05:02.1Z\"}",
+        ),
     ]
-    .concat();
-    let log = folder.write("a.log", &text);
-    let output = folder.expect(0, &["stream", "--mode", "redact", &log]);
-    let expected = [before, record(2, "token=[TOKEN]"), record(3, "got [TOKEN]")];
-    assert_eq!(output, expected.concat());
-    let output = folder.expect(0, &["stream", "--mode", "redact", "--two-pass", &log]);
-    assert!(!output.contains(secret));
+}
+
+fn json_record(message: &str) -> String {
+    format!("{{\"created\": 1797955502.1, \"levelname\": \"INFO\", \"message\": \"{message}\"}}\n")
+}
+
+#[test]
+fn a_secret_is_hidden_before_the_place_that_gives_it_away() {
+    let folder = TestFolder::new("same-moment");
+    let messages = [format!("sent {SECRET}"), format!("token={SECRET}")];
+    let text = record(1, &messages[0]) + &record(2, &messages[1]);
+    let json: String = messages.iter().map(|text| json_record(text)).collect();
+    for text in wrapped(&text).into_iter().chain([json]) {
+        let log = folder.write("a.log", &text);
+        let arguments = ["stream", "--mode", "redact"];
+        let direct = folder.expect(0, &[&arguments[..], &[&log]].concat());
+        assert_eq!(direct, redacted(&text));
+        let piped = folder.run(&arguments, &text).stdout;
+        assert_eq!(String::from_utf8(piped).unwrap(), redacted(&text));
+
+        folder.write("odoo.log", "");
+        let arguments = ["stream", "--mode", "redact", "--follow", "odoo.log"];
+        let (live, _stdin) = Live::start(&folder, &arguments);
+        append(&folder, "odoo.log", &text);
+        assert_eq!(live.next_lines(2), redacted(&text));
+    }
+}
+
+#[test]
+fn secrets_of_skipped_records_are_hidden_later() {
+    let folder = TestFolder::new("live-hidden");
+    let old: String = (0..3000).map(long_record).collect();
+    let secret = record(1, &format!("token={SECRET}")).replace("16:05", "00:00");
+    folder.write("odoo.log", &(secret + &old));
+    let error = |text: &str| record(3, text).replace("INFO", "ERROR");
+    let arguments = [
+        "stream",
+        "--mode",
+        "redact",
+        "--follow",
+        "--two-pass",
+        "--since",
+        "2026-12-22 16:00",
+        "--level",
+        "error",
+        "odoo.log",
+    ];
+    let (live, _stdin) = Live::start(&folder, &arguments);
+    let first = error(&format!("got {SECRET}"));
+    append(&folder, "odoo.log", &first);
+    assert_eq!(live.next_lines(1), redacted(&first));
+    append(&folder, "odoo.log", &record(4, "token=Yw92nLr31wUs"));
+    thread::sleep(Duration::from_millis(500));
+    append(&folder, "odoo.log", &error("got Yw92nLr31wUs"));
+    assert_eq!(live.next_lines(1), error("got [TOKEN]"));
+}
+
+#[test]
+fn a_value_cut_between_two_reads_is_hidden() {
+    let folder = TestFolder::new("cut-value");
+    let text = record(1, &format!("token={SECRET}"));
+    let json = json_record(&format!("token={SECRET}"));
+    for text in wrapped(&text).into_iter().chain([json]) {
+        folder.write("odoo.log", &text);
+        let arguments = ["stream", "--mode", "redact", "--follow", "odoo.log"];
+        let (live, _stdin) = Live::start(&folder, &arguments);
+        assert_eq!(live.next_lines(1), redacted(&text));
+        let place = text.find(SECRET).unwrap();
+        for cut in [10, place + 1, place + 9, text.len() - 1] {
+            let (start, end) = text.split_at(cut);
+            append(&folder, "odoo.log", start);
+            thread::sleep(Duration::from_millis(400));
+            append(&folder, "odoo.log", end);
+            assert_eq!(live.next_lines(1), redacted(&text));
+        }
+    }
+}
+
+#[test]
+fn a_log_may_be_empty_and_disappear_for_a_while() {
+    let folder = TestFolder::new("disappearing");
+    folder.write("odoo.log", "");
+    let (live, _stdin) = Live::start(&folder, &["stream", "--follow", "odoo.log"]);
+    live.assert_silent();
+    for number in 1..4 {
+        append(&folder, "odoo.log", &record(number, "text"));
+        assert_eq!(live.next_lines(1), record(number, "text"));
+        fs::remove_file(folder.path.join("odoo.log")).unwrap();
+        live.assert_silent();
+        folder.write("odoo.log", "");
+    }
+}
+
+#[test]
+fn a_live_stream_ends_when_nobody_reads_it() {
+    let folder = TestFolder::new("no-reader");
+    folder.write("odoo.log", &record(1, "one"));
+    let mut child = olc()
+        .args(["stream", "--follow", "odoo.log"])
+        .current_dir(&folder.path)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    output.read_line(&mut String::new()).unwrap();
+    drop(output);
+    append(&folder, "odoo.log", &record(2, "two"));
+    assert_eq!(child.wait().unwrap().code(), Some(0));
 }
 
 #[test]
@@ -310,6 +438,56 @@ fn write_with_rotations(folder: &TestFolder, way: Rotation, texts: &[String]) {
         }
         append(folder, "odoo.log", text);
     }
+}
+
+/// Every secret is mentioned, given away and mentioned again in the next record.
+fn busy_text(number: usize) -> String {
+    let (second, millis) = (number / 1000, number % 1000);
+    let (minute, second) = (second / 60, second % 60);
+    let start = format!("2026-12-22 16:{minute:02}:{second:02},{millis:03} 27 INFO db odoo.x:");
+    let (own, old) = (busy_secret(number), busy_secret(number.saturating_sub(1)));
+    format!("{start} {number} sent {own}\n{start} token={own}\n  after {old}\n")
+}
+
+fn busy_secret(number: usize) -> String {
+    format!("Zx{number:06}Kq20v")
+}
+
+fn masked_busy_text(number: usize) -> String {
+    let text = busy_text(number).replace(&busy_secret(number), "[TOKEN]");
+    text.replace(&busy_secret(number.saturating_sub(1)), "[TOKEN]")
+}
+
+/// A write may be read in parts, so the first mention may be shown before its secret is known.
+#[test]
+fn a_busy_log_with_rotations_is_whole_and_masked() {
+    let folder = TestFolder::new("busy");
+    folder.write("odoo.log", &record(0, "one"));
+    let arguments = ["stream", "--follow", "--mode", "redact", "odoo.log"];
+    let (live, _stdin) = Live::start(&folder, &arguments);
+    assert_eq!(live.next_lines(1), record(0, "one"));
+    let (rotations, writes, texts_in_write) = (12, 200, 10);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            for write in 0..rotations * writes {
+                if write > 0 && write % writes == 0 {
+                    let rotation = write / writes;
+                    let way = [Rotation::Renaming, Rotation::Copying][rotation % 2];
+                    rotate(&folder, way, &format!("odoo.log.{}", rotations - rotation));
+                }
+                let first = write * texts_in_write;
+                let text: String = (first..first + texts_in_write).map(busy_text).collect();
+                append(&folder, "odoo.log", &text);
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+        for number in 0..rotations * writes * texts_in_write {
+            let first_mention = format!("sent {}", busy_secret(number));
+            let shown = live.next_lines(3).replace(&first_mention, "sent [TOKEN]");
+            assert_eq!(shown, masked_busy_text(number));
+        }
+    });
+    live.assert_silent();
 }
 
 fn assert_nothing_is_lost(way: Rotation) {
@@ -630,12 +808,11 @@ fn json_records_are_chosen_by_process_and_level() {
 #[test]
 fn secrets_are_learnt_from_hidden_records() {
     let folder = TestFolder::new("hidden");
-    let secret = "Zx81mKq20vTr";
-    let error = record(2, &format!("got {secret}")).replace("INFO", "ERROR");
-    let text = record(1, &format!("token={secret}")) + &error;
+    let error = record(2, &format!("got {SECRET}")).replace("INFO", "ERROR");
+    let text = record(1, &format!("token={SECRET}")) + &error;
     let log = folder.write("a.log", &text);
     let output = folder.expect(0, &["stream", "--mode", "redact", "--level", "error", &log]);
-    assert_eq!(output, error.replace(secret, "[TOKEN]"));
+    assert_eq!(output, redacted(&error));
 }
 
 #[test]

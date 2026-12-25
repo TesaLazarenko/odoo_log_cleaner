@@ -24,7 +24,8 @@ use crate::help;
 use crate::language::{self, Language, pick, tr};
 use crate::log::filter::Filter;
 use crate::masking::mask::Mode;
-use crate::mounting::folder::{Folder, Log, refuse_archive};
+use crate::mounting::folder::{Access, Folder};
+use crate::mounting::logs::{Logs, refuse_archive};
 use crate::reading::source::Source;
 
 const MOST_SERVING_THREADS: usize = 8;
@@ -84,10 +85,10 @@ pub(crate) struct Options {
         long,
         help_heading = help::masking(),
         help = pick(
-            "Спершу прочитати весь лог, щоб сховати вже знайдені секрети й там, де їх не видно \
-            за назвою поля, місцем або виглядом",
-            "Read the whole log first, to hide known secrets also where the name of a field, \
-            the place or the look does not give them away"
+            "Спершу прочитати весь лог, щоб ховати всюди й секрети, названі в його старих \
+            записах; секрети нових записів ховаються всюди завжди",
+            "Read the whole log first, to hide everywhere also the secrets named in its old \
+            records; the secrets of new records are always hidden everywhere"
         )
     )]
     two_pass: bool,
@@ -122,6 +123,17 @@ pub(crate) struct Options {
         )
     )]
     foreground: bool,
+    #[arg(
+        long,
+        help_heading = help::reading(),
+        help = pick(
+            "Дозволити читати замаскований лог усім користувачам комп'ютера; типово його читає \
+            лише той, хто запустив mount",
+            "Let everyone on this computer read the masked log; by default only the user who \
+            started mount reads it"
+        )
+    )]
+    allow_other: bool,
     #[command(flatten)]
     rules: RuleOptions,
     #[command(flatten)]
@@ -223,7 +235,7 @@ fn serve(options: &Options) -> Result<()> {
         path::absolute(&options.folder).map_err(Error::file(Action::Find, &options.folder))?;
     let is_folder_missing = is_missing(&folder)?;
     let sources = open(&options.files, &options.read, &Filter::default())?;
-    let logs = logs(&sources)?;
+    let sources = with_full_paths(sources)?;
     let key = key(options.key_file.as_deref())?;
     let mode = choose_mode(options.mode, settings.mode);
     let mut engine = settings.engine(mode, &key)?;
@@ -234,11 +246,17 @@ fn serve(options: &Options) -> Result<()> {
     if options.two_pass {
         learn(&mut engine, &sources, threads)?;
     }
-    drop(sources);
-    let title = logs.first().map_or_default(|log| log.path.clone());
+    let title = sources.first().map_or_default(|source| source.path.clone());
     let format = options.read.format.map(Into::into);
-    let files = Folder::new(logs, engine, format, threads - 1, options.foreground)?;
+    let logs = Logs::new(sources, engine, format, threads - 1)?;
+    let access = if options.allow_other {
+        Access::Everyone
+    } else {
+        Access::Owner
+    };
+    let files = Folder::new(logs, access, options.foreground)?;
     let mut config = Config::default();
+    config.acl = access.session();
     config.mount_options = vec![
         MountOption::RO,
         MountOption::NoSuid,
@@ -254,6 +272,9 @@ fn serve(options: &Options) -> Result<()> {
         Err(error) if error.to_string().contains("no FUSE mount helper") => {
             return Err(no_helper());
         }
+        Err(error) if error.to_string().contains("user_allow_other") => {
+            return Err(others_not_allowed());
+        }
         Err(error) => return Err(failed()(error)),
     };
     unmount_on_signal(session.unmount_callable())?;
@@ -261,10 +282,10 @@ fn serve(options: &Options) -> Result<()> {
         eprintln!(
             "{}",
             tr!(
-                "Увага: без --two-pass ховається менше, ніж у clean: секрет, названий в одному \
-                місці лога, може лишитися відкритим в іншому",
-                "Warning: without --two-pass less is hidden than by clean: a secret named in \
-                one place of the log may stay open in another"
+                "Увага: без --two-pass ховається менше, ніж у clean: секрет, названий лише в \
+                записах, зроблених до запуску mount, може лишитися відкритим в інших місцях",
+                "Warning: without --two-pass less is hidden than by clean: a secret named only \
+                in the records made before mount was started may stay open in other places"
             )
         );
     }
@@ -314,22 +335,37 @@ fn is_missing(folder: &Path) -> Result<bool> {
     }
 }
 
-fn logs(sources: &[Source]) -> Result<Vec<Log>> {
-    let mut logs: Vec<Log> = Vec::with_capacity(sources.len());
-    for source in sources {
+/// Makes the paths absolute, because the process leaves its directory; refuses equal names.
+fn with_full_paths(mut sources: Vec<Source>) -> Result<Vec<Source>> {
+    let mut names: Vec<OsString> = Vec::with_capacity(sources.len());
+    for source in &mut sources {
         refuse_archive(source)?;
-        let path = path::absolute(&source.path).map_err(Error::file(Action::Find, &source.path))?;
-        let name: OsString = path.file_name().unwrap_or_default().to_owned();
-        if logs.iter().any(|log| log.name == name) {
+        source.path =
+            path::absolute(&source.path).map_err(Error::file(Action::Find, &source.path))?;
+        let name = source.path.file_name().unwrap_or_default().to_owned();
+        if names.contains(&name) {
             return Err(Error::Invalid(tr!(
                 "кілька логів мають однакову назву: {}",
                 "several logs have the same name: {}",
                 name.display()
             )));
         }
-        logs.push(Log { name, path });
+        names.push(name);
     }
-    Ok(logs)
+    Ok(sources)
+}
+
+fn others_not_allowed() -> Error {
+    Error::Invalid(
+        pick(
+            "звичайному користувачеві не дозволено --allow-other; додайте рядок \
+            user_allow_other до /etc/fuse.conf (це може зробити root) або приберіть \
+            --allow-other",
+            "an ordinary user is not allowed to use --allow-other; add the line \
+            user_allow_other to /etc/fuse.conf (root can do it) or remove --allow-other",
+        )
+        .to_owned(),
+    )
 }
 
 /// The second signal stops the process at once.

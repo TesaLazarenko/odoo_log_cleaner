@@ -308,6 +308,16 @@ impl Source {
         unpack(part(0..self.size_at_opening())).map_err(Error::file(Action::Read, &self.path))
     }
 
+    /// Reads the last block and all that was written after the opening.
+    pub(crate) fn growth(&self) -> Result<impl Read> {
+        let last_block = self.blocks().saturating_sub(1) * BLOCK;
+        let start = self.text().border(last_block as u64)?.offset;
+        Ok(Part {
+            file: &self.file,
+            range: start..u64::MAX,
+        })
+    }
+
     pub(crate) fn chosen_bytes(&self) -> Result<Range<u64>> {
         let text = self.text();
         let border = |index: usize| text.border((index * BLOCK) as u64);

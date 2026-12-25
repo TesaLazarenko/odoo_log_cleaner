@@ -43,7 +43,7 @@ impl TestFolder {
     }
 
     pub fn run(&self, arguments: &[&str], input: &str) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_olc"))
+        let mut child = olc()
             .args(arguments)
             .current_dir(&self.path)
             .stdin(Stdio::piped())
@@ -76,6 +76,13 @@ impl TestFolder {
         self.expect(0, &[&["clean", &source, "-o", log], options].concat());
         self.read(log)
     }
+}
+
+/// The program that speaks Ukrainian, whatever the shell of the developer has chosen.
+pub fn olc() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_olc"));
+    command.env("OLC_LANG", "uk");
+    command
 }
 
 pub fn sample(name: &str) -> String {

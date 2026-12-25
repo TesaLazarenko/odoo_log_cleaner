@@ -12,9 +12,9 @@ pub(crate) const VARIABLE: &str = "OLC_LANG";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Language {
-    #[default]
     #[value(help = "Українська")]
     Uk,
+    #[default]
     #[value(help = "English")]
     En,
 }
@@ -30,6 +30,13 @@ impl Language {
         match self {
             Self::Uk => "uk",
             Self::En => "en",
+        }
+    }
+
+    pub(crate) const fn pick(self, ukrainian: &'static str, english: &'static str) -> &'static str {
+        match self {
+            Self::Uk => ukrainian,
+            Self::En => english,
         }
     }
 
@@ -49,7 +56,7 @@ pub(crate) fn choose(arguments: &[OsString]) -> Result<()> {
         (None, Some(name)) => Language::named(&name).ok_or_else(|| {
             let name = name.display();
             Error::Invalid(format!(
-                "{VARIABLE}={name}: невідома мова, є uk та en (unknown language, use uk or en)"
+                "{VARIABLE}={name}: unknown language, use uk or en (невідома мова, є uk та en)"
             ))
         })?,
     };
@@ -74,10 +81,7 @@ fn from_arguments(arguments: &[OsString]) -> Option<Language> {
 }
 
 pub(crate) fn pick(ukrainian: &'static str, english: &'static str) -> &'static str {
-    match Language::current() {
-        Language::Uk => ukrainian,
-        Language::En => english,
-    }
+    Language::current().pick(ukrainian, english)
 }
 
 /// Formats the text in the chosen language: `tr!("рядків {}", "{} lines", count)`.

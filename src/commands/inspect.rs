@@ -13,7 +13,7 @@ use super::{for_blocks, learn, open};
 use crate::cli::{ReadOptions, RuleOptions};
 use crate::error::Result;
 use crate::help;
-use crate::language::pick;
+use crate::language::{Language, pick};
 use crate::log::filter::{Filter, FilterOptions};
 use crate::masking::engine::{Block, Engine};
 use crate::masking::mask::{Key, Mode};
@@ -45,8 +45,8 @@ pub(crate) struct Options {
         long,
         help_heading = help::result(),
         help = pick(
-            "Вивести результат у JSON, по об'єкту на файл",
-            "Print the result as JSON, one object per file"
+            "Вивести результат у JSON англійською, по об'єкту на файл",
+            "Print the result as JSON in English, one object per file"
         )
     )]
     json: bool,
@@ -64,10 +64,14 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
     let sources = open(&options.files, &options.read, &filter)?;
     let mut engine = settings.engine(Mode::Redact, &Key::random()?)?;
     engine.set_filter(filter);
-    let threads = options.read.threads();
-    learn(&mut engine, &sources, threads)?;
+    learn(&mut engine, &sources, options.read.threads())?;
+    let language = if options.json {
+        Language::En
+    } else {
+        Language::current()
+    };
     for (index, source) in sources.iter().enumerate() {
-        let stats = gather(&engine, source, options.top, threads)?;
+        let stats = gather(&engine, source, options, language)?;
         if options.json {
             writeln!(output, "{}", stats.to_json(source, options.top))?;
         } else {
@@ -80,14 +84,20 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
     Ok(())
 }
 
-fn gather(engine: &Engine, source: &Source, top: usize, threads: usize) -> Result<Stats> {
+fn gather(
+    engine: &Engine,
+    source: &Source,
+    options: &Options,
+    language: Language,
+) -> Result<Stats> {
+    let (top, threads) = (options.top, options.read.threads());
     let work = |block: &Block| {
         let text = engine.clean(block, source.layout, |_, _| {});
-        let mut stats = Stats::new(top);
+        let mut stats = Stats::new(top, language);
         stats.read(&text, source.layout);
         Ok(stats)
     };
-    let mut total = Stats::new(top);
+    let mut total = Stats::new(top, language);
     for_blocks(source, threads, work, |stats| {
         total.merge(stats);
         Ok(())

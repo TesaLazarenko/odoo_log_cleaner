@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::commands::grouped;
 use crate::error::Result;
-use crate::language::{pick, tr};
+use crate::language::{Language, pick, tr};
 use crate::log::access::Request;
 use crate::log::entry::{Entry, Topic};
 use crate::log::record::{Format, Layout, Records};
@@ -38,6 +38,7 @@ impl Route {
 
 #[derive(Default)]
 pub(super) struct Stats {
+    language: Language,
     records: u64,
     first: String,
     last: String,
@@ -57,8 +58,9 @@ pub(super) struct Stats {
 }
 
 impl Stats {
-    pub(super) fn new(slowest_kept: usize) -> Self {
+    pub(super) fn new(slowest_kept: usize, language: Language) -> Self {
         Self {
+            language,
             slowest_kept,
             ..Self::default()
         }
@@ -90,14 +92,14 @@ impl Stats {
         self.has_requests_of_odoo_20 |= entry.logger == "odoo.http.server";
         for topic in Topic::ALL {
             if topic.matches(entry) {
-                count(&mut self.topics, topic.title());
+                count(&mut self.topics, topic.title(self.language));
             }
         }
         if let Some(request) = entry.request() {
             self.add_request(&request);
         }
         if matches!(entry.level.as_ref(), "ERROR" | "CRITICAL") {
-            count(&mut self.errors, &signature(&entry.message));
+            count(&mut self.errors, &signature(&entry.message, self.language));
         }
         if entry.message.starts_with(b"Login successful") {
             count(&mut self.logins, "successful");
@@ -174,30 +176,33 @@ impl Stats {
     }
 
     fn describe_format(&self, layout: Layout) -> String {
+        let language = self.language;
         let name = match (
             layout.format,
             self.has_requests_before_odoo_20,
             self.has_requests_of_odoo_20,
         ) {
-            (Format::Plain, ..) => pick(
+            (Format::Plain, ..) => language.pick(
                 "довільний текст, записів Odoo не знайдено",
                 "plain text, no records of Odoo are found",
             ),
-            (Format::Json, ..) => pick("JSON-лог Odoo 20", "JSON log of Odoo 20"),
+            (Format::Json, ..) => language.pick("JSON-лог Odoo 20", "JSON log of Odoo 20"),
             (Format::Text, true, false) => {
-                pick("текстовий лог Odoo 17–19", "text log of Odoo 17–19")
+                language.pick("текстовий лог Odoo 17–19", "text log of Odoo 17–19")
             }
-            (Format::Text, false, true) => pick("текстовий лог Odoo 20", "text log of Odoo 20"),
-            (Format::Text, true, true) => pick(
+            (Format::Text, false, true) => {
+                language.pick("текстовий лог Odoo 20", "text log of Odoo 20")
+            }
+            (Format::Text, true, true) => language.pick(
                 "текстові логи різних версій Odoo",
                 "text logs of different versions of Odoo",
             ),
-            (Format::Text, false, false) => pick(
+            (Format::Text, false, false) => language.pick(
                 "текстовий лог Odoo, версію не визначено: немає запитів",
                 "text log of Odoo, the version is unknown: there are no requests",
             ),
         };
-        match layout.prefix.title() {
+        match layout.prefix.title(language) {
             Some(prefix) => format!("{name}, {prefix}"),
             None => name.to_owned(),
         }
@@ -421,7 +426,7 @@ fn table(output: &mut dyn Write, title: &str, counts: &Counts, top: usize) -> Re
 }
 
 /// Describes an error so that its repetitions look the same.
-fn signature(message: &[u8]) -> String {
+fn signature(message: &[u8], language: Language) -> String {
     let text = String::from_utf8_lossy(message);
     let first = text.lines().next().unwrap_or_default().trim();
     if !text.contains("Traceback (most recent call last)") {
@@ -455,7 +460,8 @@ fn signature(message: &[u8]) -> String {
         let name: Vec<&str> = file.rsplit('/').take(3).collect();
         let function = place.rsplit(", in ").next().unwrap_or_default();
         let name: Vec<&str> = name.into_iter().rev().collect();
-        format!(" у {} ({function})", name.join("/"))
+        let preposition = language.pick("у", "in");
+        format!(" {preposition} {} ({function})", name.join("/"))
     });
     without_numbers(&format!("{kind}{place}"))
 }
@@ -489,8 +495,8 @@ mod tests {
             )
         };
         let expected = "odoo.exceptions.UserError у b/sale/order.py (confirm)";
-        assert_eq!(signature(error(1).as_bytes()), expected);
-        assert_eq!(signature(error(22).as_bytes()), expected);
+        assert_eq!(signature(error(1).as_bytes(), Language::Uk), expected);
+        assert_eq!(signature(error(22).as_bytes(), Language::Uk), expected);
         for (text, expected) in [
             ("Order 15 failed for v25", "Order N failed for v25"),
             ("failed ORIGIN2 now", "failed ORIGIN2 now"),
@@ -505,9 +511,9 @@ mod tests {
             let names = first..first + MOST_NAMES;
             names.map(|number| (number.to_string(), 1)).collect()
         };
-        let mut stats = Stats::new(10);
+        let mut stats = Stats::new(10, Language::En);
         stats.errors = full(0);
-        let mut other = Stats::new(10);
+        let mut other = Stats::new(10, Language::En);
         other.errors = full(1);
         stats.merge(other);
         assert_eq!(stats.errors.len(), MOST_NAMES);
@@ -522,7 +528,7 @@ mod tests {
             status: "200".into(),
             seconds,
         };
-        let mut stats = Stats::new(10);
+        let mut stats = Stats::new(10, Language::En);
         stats.add_request(&request(Some(2.0)));
         stats.add_request(&request(None));
         let route = &stats.routes["GET /web"];
@@ -533,7 +539,7 @@ mod tests {
 
     #[test]
     fn a_route_without_durations_has_no_mean() {
-        let mut stats = Stats::new(10);
+        let mut stats = Stats::new(10, Language::En);
         stats.add_request(&Request {
             method: "GET".into(),
             route: "/web".into(),

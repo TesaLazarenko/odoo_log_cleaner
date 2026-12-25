@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use common::{LOGS, TestFolder, read_sample, sample};
+use common::{LOGS, TestFolder, olc, read_sample, sample};
 
 const RECORD: &str = "2026-12-22 16:05:02,100 27 INFO db odoo.x: password=hunter2\n";
 const MASKED: &str = "2026-12-22 16:05:02,100 27 INFO db odoo.x: password=*******\n";
@@ -155,7 +155,7 @@ fn a_signal_unmounts_the_folder() {
     }
     let folder = TestFolder::new("mount-signal");
     folder.write("odoo.log", RECORD);
-    let child = Command::new(env!("CARGO_BIN_EXE_olc"))
+    let child = olc()
         .args(["mount", "--foreground", "odoo.log", "view"])
         .current_dir(&folder.path)
         .stderr(Stdio::piped())

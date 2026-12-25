@@ -31,15 +31,15 @@ cargo install --path .
 After that the command `olc` is available in the terminal. `olc --help` tells which command to use,
 and `olc clean --help` shows examples of one command. `-h` gives a short list of options.
 
-**Language.** The program speaks Ukrainian by default. Choose English for one command with
-`--lang en`, or for all of them with a variable:
+**Language.** The program speaks English by default. Choose Ukrainian for one command with
+`--lang uk`, or for all of them with a variable:
 
 ```bash
-echo 'export OLC_LANG=en' >> ~/.bashrc
+echo 'export OLC_LANG=uk' >> ~/.bashrc
 ```
 
-The language changes the help, messages and reports, including the texts in `inspect --json`. Masks
-and the log itself do not depend on it.
+The language changes the help, messages and reports. The result with `--json` is always in English, so
+that scripts work the same way. Masks and the log itself do not depend on the language.
 
 **Completion with Tab.** Run the command for your shell once and open a new terminal:
 
@@ -368,7 +368,7 @@ olc clean odoo.log.1 -o clean.log --force &&
 | `fusermount3 is not found` | install the package `fuse3` |
 | `… is still in use` from `unmount` | close the programs that read the log and leave this folder in the terminal |
 | `unknown time zone` | write the full name: `Europe/Kyiv`, not `Kyiv` |
-| `OLC_LANG=…: невідома мова … (unknown language …)` | the variable `OLC_LANG` can be `uk` or `en` |
+| `OLC_LANG=…: unknown language …` | the variable `OLC_LANG` can be `uk` or `en` |
 | `unknown field` in `olc.toml` | a mistake in the name of a setting; allowed are `mode`, `tz`, `disable`, `allow`, `rule` |
 | `cannot read olc.toml` | the file in the current folder is not available; correct its permissions or link, delete it or start the program from another folder |
 | `the list of values must be a text in UTF-8` | save the file for `--known-values` in UTF-8 |

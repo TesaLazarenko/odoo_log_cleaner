@@ -9,7 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use common::{LOGS, TestFolder, read_sample, sample};
+use common::{LOGS, TestFolder, olc, read_sample, sample};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 
@@ -267,7 +267,7 @@ fn damaged_keys_are_refused() {
 fn a_reader_that_stops_early_is_not_an_error() {
     let folder = TestFolder::new("early-reader");
     let log = folder.write("odoo.log", &read_sample("odoo17.log").repeat(1000));
-    let mut child = Command::new(env!("CARGO_BIN_EXE_olc"))
+    let mut child = olc()
         .args(["stream", &log])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -765,7 +765,7 @@ fn a_lost_reader_is_not_an_answer() {
     let folder = TestFolder::new("lost-reader");
     let log = folder.write("a.log", &"password=hunter2\n".repeat(20_000));
     let code = |command: &str| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_olc"))
+        let mut child = olc()
             .args([command, &log])
             .args((command != "stream").then_some("--list"))
             .stdout(Stdio::piped())

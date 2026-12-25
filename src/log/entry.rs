@@ -6,7 +6,7 @@ use memchr::memmem;
 use serde_json::Value;
 
 use crate::bytes::Bytes;
-use crate::language::pick;
+use crate::language::Language;
 use crate::log::access::Request;
 use crate::log::json;
 use crate::log::record::{Format, Header, Layout};
@@ -128,17 +128,17 @@ impl Topic {
         Self::Traceback,
     ];
 
-    pub(crate) fn title(self) -> &'static str {
+    pub(crate) fn title(self, language: Language) -> &'static str {
         match self {
             Self::Http => "HTTP",
             Self::Sql => "SQL",
             Self::Rpc => "RPC",
-            Self::Mail => pick("пошта", "mail"),
-            Self::Payment => pick("платежі", "payments"),
+            Self::Mail => language.pick("пошта", "mail"),
+            Self::Payment => language.pick("платежі", "payments"),
             Self::Oauth => "OAuth",
-            Self::Webhook => pick("вебхуки", "webhooks"),
+            Self::Webhook => language.pick("вебхуки", "webhooks"),
             Self::Cron => "cron",
-            Self::Login => pick("входи", "logins"),
+            Self::Login => language.pick("входи", "logins"),
             Self::Traceback => "traceback",
         }
     }

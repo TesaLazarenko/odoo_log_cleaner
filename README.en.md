@@ -14,7 +14,6 @@ the decisions is in Ukrainian.
 
 ```bash
 cargo install --path .                         # install the command olc
-export OLC_LANG=en                             # speak English, Ukrainian is the default
 
 olc inspect odoo.log                           # what the log is and what happens in it
 olc scan odoo.log                              # which secrets it has and where, without the values
@@ -58,6 +57,7 @@ olc stream --level error --db shop odoo.log
 - Your own fields, formats and exceptions are described in `olc.toml`; values that must be hidden go to
   `--known-values`.
 - `olc completions bash` (or `zsh`, `fish`) makes a script for completion with Tab.
+- The program speaks English. `--lang uk` or the variable `OLC_LANG=uk` turns on Ukrainian.
 - `olc <command> --help` shows examples.
 - Exit codes: `0` is clean, `1` means secrets are found (`scan`, `check`), `2` is an error.
 

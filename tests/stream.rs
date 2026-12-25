@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
 use std::time::Duration;
 
-use common::{LOGS, TestFolder, read_sample, sample};
+use common::{LOGS, TestFolder, olc, read_sample, sample};
 use flate2::Compression;
 use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
@@ -23,7 +23,7 @@ struct Live {
 
 impl Live {
     fn start(folder: &TestFolder, arguments: &[&str]) -> (Self, ChildStdin) {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_olc"))
+        let mut child = olc()
             .args(arguments)
             .current_dir(&folder.path)
             .stdin(Stdio::piped())
@@ -400,7 +400,7 @@ fn every_name_of_an_old_log_is_known() {
 fn a_packed_log_between_rotations_is_named() {
     let folder = TestFolder::new("rotation-packed");
     folder.write("odoo.log", &record(1, "one"));
-    let mut child = Command::new(env!("CARGO_BIN_EXE_olc"))
+    let mut child = olc()
         .args(["stream", "--follow", "odoo.log"])
         .current_dir(&folder.path)
         .stdout(Stdio::piped())

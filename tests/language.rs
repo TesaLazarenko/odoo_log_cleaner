@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-use common::{COMMANDS, TestFolder, has_cyrillic, read_sample, sample};
+use common::{COMMANDS, TestFolder, has_cyrillic, olc, read_sample, sample};
 
 fn text_of(output: &Output) -> String {
     let parts = [&output.stdout, &output.stderr];
@@ -43,6 +43,8 @@ fn the_help_is_in_one_language() {
             "default",
             "Print",
             "Arguments",
+            "ommand",
+            "COMMAND",
         ] {
             assert!(!help.contains(word), "{word}: {help}");
         }
@@ -55,7 +57,11 @@ fn messages_and_reports_follow_the_language() {
     let log = sample("odoo20.log");
     fs::copy(&log, folder.path_of("odoo.log")).unwrap();
     folder.write("bad.toml", "disable = [\"nothing\"]\n");
-    let lines: [&[&str]; 22] = [
+    fs::copy(sample("odoo17.log"), folder.path_of("traceback.log")).unwrap();
+    let lines: [&[&str]; 25] = [
+        &[],
+        &["inspect", "traceback.log"],
+        &["inspect", "traceback.log", "--json"],
         &["inspect", "odoo.log"],
         &["inspect", "odoo.log", "--json"],
         &["scan", "odoo.log"],
@@ -92,6 +98,13 @@ fn messages_and_reports_follow_the_language() {
         let shown = text_of(&folder.run(&[line, &["--lang", "en"]].concat(), ""));
         assert!(!has_cyrillic(&shown), "{line:?}: {shown}");
     }
+    let report = folder.expect(0, &["inspect", "traceback.log", "--lang", "en"]);
+    assert!(report.contains("Exception in opt/"), "{report}");
+    let options = ["--json", "--lang", "uk"];
+    for log in ["traceback.log", "odoo.log"] {
+        let json = folder.expect(0, &[&["inspect", log], options.as_slice()].concat());
+        assert!(!has_cyrillic(&json), "{json}");
+    }
     let shown = text_of(&folder.run(&["scan", "odoo.log"], ""));
     assert!(shown.contains("Знайдено чутливих значень"), "{shown}");
 }
@@ -100,7 +113,7 @@ fn messages_and_reports_follow_the_language() {
 fn the_option_wins_over_the_variable() {
     let folder = TestFolder::new("variable");
     let shown = |variable: &str, arguments: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_olc"))
+        let output = olc()
             .args(arguments)
             .current_dir(&folder.path)
             .env("OLC_LANG", variable)
@@ -110,7 +123,7 @@ fn the_option_wins_over_the_variable() {
     };
     let missing = ["scan", "none.log"];
     assert!(shown("en", &missing).1.starts_with("Error: cannot open"));
-    assert!(shown("", &missing).1.starts_with("Помилка: "));
+    assert!(shown("uk", &missing).1.starts_with("Помилка: "));
     let chosen = ["--lang", "uk", "scan", "none.log"];
     assert!(shown("en", &chosen).1.starts_with("Помилка: "));
     let (code, text) = shown("de", &missing);
@@ -119,6 +132,18 @@ fn the_option_wins_over_the_variable() {
         text.contains("OLC_LANG=de") && text.contains("uk or en"),
         "{text}"
     );
+}
+
+#[test]
+fn the_program_speaks_english_by_default() {
+    let folder = TestFolder::new("default-language");
+    for variable in [None, Some("")] {
+        let mut command = olc();
+        command.env_remove("OLC_LANG").current_dir(&folder.path);
+        command.envs(variable.map(|value| ("OLC_LANG", value)));
+        let shown = text_of(&command.arg("--help").output().unwrap());
+        assert!(shown.contains("Usage:") && !has_cyrillic(&shown), "{shown}");
+    }
 }
 
 #[test]
@@ -133,7 +158,7 @@ fn the_language_does_not_change_the_masked_log() {
 #[test]
 fn a_mistake_in_arguments_is_explained_with_an_example() {
     let folder = TestFolder::new("mistakes");
-    let cases: [(&[&str], &str); 8] = [
+    let cases: [(&[&str], &str); 14] = [
         (&["clean", "a"], "не вказано --output <ШЛЯХ>"),
         (
             &["scan", "--lst", "a"],
@@ -151,6 +176,21 @@ fn a_mistake_in_arguments_is_explained_with_an_example() {
         (&["scan", "a", "--threads", "x"], "потрібне ціле число"),
         (&["scan", "a", "--json", "--json"], "--json вказано двічі"),
         (&["scan", "a", "--lang", "de"], "можливі: uk, en"),
+        (
+            &["--lang", "uk"],
+            "не вказано команду; можливі: inspect, scan",
+        ),
+        (&["scan", "a", "--threads", "100000"], "число завелике"),
+        (
+            &["--json", "scan", "a"],
+            "параметр --json пишеться після команди: olc scan --json",
+        ),
+        (
+            &["--level=error", "scan", "a"],
+            "параметр --level пишеться після команди",
+        ),
+        (&["--top", "scan", "a"], "невідомий параметр --top"),
+        (&["mount", "clean", "view", "--bad"], "olc mount --help"),
     ];
     for (arguments, expected) in cases {
         let output = folder.run(arguments, "");
@@ -160,6 +200,19 @@ fn a_mistake_in_arguments_is_explained_with_an_example() {
         assert!(shown.contains("\nПриклад: olc "), "{shown}");
         assert!(shown.contains("--help"), "{shown}");
     }
+}
+
+#[test]
+fn a_mistake_has_its_code_even_when_nobody_can_read_it() {
+    let code = |arguments: &[&str]| {
+        let full = fs::File::options().write(true).open("/dev/full").unwrap();
+        let mut command = olc();
+        let status = command.args(arguments).stderr(full).status().unwrap();
+        status.code()
+    };
+    assert_eq!(code(&[]), Some(2));
+    assert_eq!(code(&["scna"]), Some(2));
+    assert_eq!(code(&["scan", "none.log"]), Some(2));
 }
 
 fn examples(help: &str) -> Vec<&str> {
@@ -224,6 +277,7 @@ fn every_example_of_the_help_works() {
                 .current_dir(&folder.path)
                 .env("PATH", &paths)
                 .env("HOME", &folder.path)
+                .env("OLC_LANG", "uk")
                 .stdin(Stdio::null())
                 .output()
                 .unwrap();

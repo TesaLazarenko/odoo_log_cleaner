@@ -31,9 +31,7 @@ use crate::masking::mask::Mode;
         "Робота з логами Odoo 17–20: огляд, пошук чутливих даних і їх маскування",
         "Work with logs of Odoo 17–20: overview, search for sensitive data and masking"
     ),
-    arg_required_else_help = true,
-    subcommand_value_name = pick("КОМАНДА", "COMMAND"),
-    subcommand_help_heading = pick("Команди", "Commands")
+    arg_required_else_help = true
 )]
 struct Cli {
     #[command(subcommand)]
@@ -193,8 +191,8 @@ pub(crate) fn command() -> clap::Command {
         .hide_possible_values(true)
         .help_heading(help::general())
         .help(pick(
-            "Мова програми: uk або en; типово uk або змінна OLC_LANG",
-            "Language of the program: uk or en; by default uk or the variable OLC_LANG",
+            "Мова програми: uk або en; типово en або змінна OLC_LANG",
+            "Language of the program: uk or en; by default en or the variable OLC_LANG",
         ));
     let version = Arg::new("version")
         .short('V')
@@ -226,7 +224,9 @@ fn explained(command: clap::Command, name: &str) -> clap::Command {
         ));
     let command = command
         .disable_help_flag(true)
-        .disable_help_subcommand(true);
+        .disable_help_subcommand(true)
+        .subcommand_value_name(pick("КОМАНДА", "COMMAND"))
+        .subcommand_help_heading(pick("Команди", "Commands"));
     let command = command.arg(help);
     match help::details(name) {
         Some(details) => command.after_long_help(details),
@@ -273,7 +273,7 @@ pub fn run() -> ExitCode {
 }
 
 fn failure(error: &Error) -> ExitCode {
-    eprintln!("{}", tr!("Помилка: {error}", "Error: {error}"));
+    usage::complain(&tr!("Помилка: {error}\n", "Error: {error}\n"));
     ExitCode::from(2)
 }
 

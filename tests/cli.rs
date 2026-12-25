@@ -128,6 +128,102 @@ fn check_accepts_a_cleaned_log() {
 }
 
 #[test]
+fn check_accepts_labels_of_custom_kinds() {
+    let folder = TestFolder::new("check-custom");
+    folder.write(
+        "olc.toml",
+        "[[rule]]\nkind = \"api_token\"\nfield = \"x_partner_secret\"\n\
+        [[rule]]\nkind = \"secret_of_a_partner\"\nfield = \"x_other_secret\"\n",
+    );
+    let head = "2026-12-22 16:05:02,100 27 INFO db odoo.x:";
+    let value = "Zq8Kx2Lm9Vb4Nc7Pw3Rt6Ys1Hd5Jf0";
+    let lines = (7..value.len()).flat_map(|length| {
+        let value = &value[..length];
+        ["x_partner_secret", "x_other_secret"].map(|name| format!("{head} {name}={value} x\n"))
+    });
+    folder.write("odoo.log", &lines.collect::<String>());
+    for mode in ["label", "padded-label"] {
+        let options = ["-o", "clean.log", "--force", "--mode", mode];
+        folder.expect(0, &[&["clean", "odoo.log"], &options[..]].concat());
+        folder.expect(0, &["check", "clean.log"]);
+        folder.expect(0, &["clean", "clean.log", "-o", "again.log", "--force"]);
+        assert_eq!(folder.read("again.log"), folder.read("clean.log"));
+    }
+}
+
+#[test]
+fn a_label_is_whole_where_an_email_breaks_the_token() {
+    let folder = TestFolder::new("broken-token");
+    let head = "2026-12-22 16:05:02,100 27 DEBUG db odoo.addons.base.models.ir_mail_server:";
+    let token = "Zq8Kx2Lm9Vb4Nc7Pw3Rt6Ys1Hd5Jf0Ga8Ue2IoXk4";
+    for place in [2, 7, 25, 36] {
+        let (start, rest) = token.split_at(place);
+        let link =
+            format!("http://acme.example/web/reset_password?db=3Dd&token=3D{start}=\\r\\n{rest}");
+        let letter =
+            format!("Content-Transfer-Encoding: quoted-printable\\r\\n\\r\\n[1] {link}\\r\\n");
+        folder.write("odoo.log", &format!("{head} send: b'{letter}'\n"));
+        let options = ["-o", "clean.log", "--force", "--mode", "padded-label"];
+        folder.expect(0, &[&["clean", "odoo.log"], &options[..]].concat());
+        folder.expect(0, &["check", "clean.log"]);
+        let cleaned = folder.read("clean.log");
+        assert_eq!(cleaned.len(), folder.read("odoo.log").len());
+        let label = cleaned.split("token=3D").nth(1).unwrap();
+        let label = label.split("=\\r\\n").next().unwrap();
+        assert_eq!(label.len(), place);
+        assert_eq!(label.ends_with(']'), place > 6, "{label}");
+    }
+}
+
+#[test]
+fn values_that_look_like_labels_are_hidden() {
+    let folder = TestFolder::new("bracketed");
+    let head = "2026-12-22 16:05:02,100 27 INFO db odoo.x:";
+    let texts = [
+        ("[TOKEN:123456] otp", "123456"),
+        ("[TOKEN:9f8e7d6c5b] api", "9f8e7d6c5b"),
+        ("[PHONE:0671234567] call", "0671234567"),
+        ("[PHONE:380671234567] call", "380671234567"),
+        ("[SESSION:9f8e7d6c] open", "9f8e7d6c"),
+        ("password=[S:abc123] x", "abc123"),
+        ("token=[TOKEN:123456789012] x", "123456789012"),
+    ];
+    let log = texts.map(|(text, _)| format!("{head} {text}\n")).concat();
+    folder.write("odoo.log", &log);
+    for mode in ["label", "redact", "padded-label"] {
+        let options = ["-o", "clean.log", "--force", "--mode", mode];
+        folder.expect(0, &[&["clean", "odoo.log"], &options[..]].concat());
+        let cleaned = folder.read("clean.log");
+        for (text, secret) in texts {
+            assert!(!cleaned.contains(secret), "{mode}: {text}: {cleaned}");
+        }
+        folder.expect(0, &["check", "clean.log"]);
+    }
+}
+
+#[test]
+fn a_log_with_a_hidden_container_name_stays_readable() {
+    let folder = TestFolder::new("hidden-container");
+    folder.write("values.txt", "web\nshop\n");
+    let head = "web-1  | 2026-12-22 16:05:02,100 27 INFO shop odoo.x:";
+    folder.write("odoo.log", &format!("{head} one\n{head} two\n"));
+    for mode in ["label", "redact", "padded-label", "same-length"] {
+        let options = ["--known-values", "values.txt", "--force", "--mode", mode];
+        folder.expect(
+            0,
+            &[&["clean", "odoo.log", "-o", "clean.log"], &options[..]].concat(),
+        );
+        assert!(!folder.read("clean.log").contains("web"), "{mode}");
+        let since = ["--since", "2026-12-22", "--force"];
+        folder.expect(
+            0,
+            &[&["clean", "clean.log", "-o", "part.log"], &since[..]].concat(),
+        );
+        assert_eq!(folder.read("part.log"), folder.read("clean.log"), "{mode}");
+    }
+}
+
+#[test]
 fn check_refuses_the_original() {
     let folder = TestFolder::new("check-original");
     for log in LOGS {

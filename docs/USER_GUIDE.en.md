@@ -221,12 +221,15 @@ The shorter the value, the less fits:
 
 | Value | Label |
 |---|---|
-| a phone, 13 characters | `[PHONE:b1308]`: a part of the code |
-| a phone, 10 characters | `[P:89fb4e]`: a short name |
-| a session in a request line, 8 characters | `[S:9c1f]` |
+| a phone, 13 characters | `[PHONE~b1308]`: only the beginning of the code |
+| a phone, 10 characters | `[P~89fb4e]`: a short name |
+| a session in a request line, 8 characters | `[S~9c1f]` |
 | the IP `8.8.8.8` | `[IP***]`: only the kind |
 | a name, 5 characters | `*****` |
 | a password or a card | always asterisks |
+
+The sign `~` instead of the colon means that only the beginning of the code fits. So a label is not taken
+for a value that a program wrote itself, such as `[TOKEN:123456]`: that one is hidden.
 
 Short names: `P` is a phone, `S` a session, `E` an email, `L` a login, `N` a name, `A` an address, `T` a
 token, `ID` a document, `C` your own value. Short codes of different values are sometimes equal, so use

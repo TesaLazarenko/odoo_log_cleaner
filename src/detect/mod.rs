@@ -19,6 +19,7 @@ use regex::bytes::Regex;
 
 pub(crate) use fields::{SHORTEST_PIN, login_kind};
 pub(crate) use keys::{Secrecy, classify};
+pub(crate) use values::is_placeholder;
 
 use crate::bytes::{Bytes, is_blank, is_quote, is_token, is_word, starts_word};
 use crate::masking::kind::Kind;

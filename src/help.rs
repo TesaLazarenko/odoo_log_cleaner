@@ -224,10 +224,10 @@ const PAGES: &[Page] = &[
                 open in another.",
             ),
             (
-                "Мітка має довжину значення: [TOKEN:9c1f03ab72de***], коротша – [P:89fb4e] або \
+                "Мітка має довжину значення: [TOKEN:9c1f03ab72de***], коротша – [P~89fb4e] або \
                 лише зірочки. Правдоподібні значення замість міток дає --mode same-length.",
                 "A label is as long as the value: [TOKEN:9c1f03ab72de***], a shorter one is \
-                [P:89fb4e] or only asterisks. --mode same-length gives similar made-up values instead.",
+                [P~89fb4e] or only asterisks. --mode same-length gives similar made-up values instead.",
             ),
             (
                 "Потрібні /dev/fuse і пакет fuse3. Оригінал не змінюється.",

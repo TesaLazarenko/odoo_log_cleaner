@@ -365,7 +365,7 @@ pub(crate) fn is_placeholder(value: &[u8]) -> bool {
         || value.iter().all(|&byte| byte == b'x')
         || value
             .iter()
-            .all(|&byte| matches!(byte, b'*' | b'?' | b' ' | b'-' | b'.'))
+            .all(|&byte| matches!(byte, b'*' | b'?' | b' ' | b'-' | b'.' | b'='))
         || is_format_code(value)
         || WORDS.iter().any(|word| value.eq_ignore_ascii_case(word))
         || mask_length(value) == Some(value.len())

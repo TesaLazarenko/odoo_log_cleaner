@@ -146,7 +146,8 @@ fn compose(line: &[u8]) -> Option<usize> {
 
 fn container(line: &[u8]) -> Range<usize> {
     let start = skip_colours(line, 0);
-    start..skip_name(line, start, |byte| is_token(byte) || byte == b'.')
+    let is_part = |byte: u8| is_token(byte) || matches!(byte, b'.' | b'*');
+    start..skip_name(line, start, is_part)
 }
 
 /// Skips a name that may have masks in it.

@@ -5,7 +5,9 @@ use memchr::memchr;
 use crate::bytes::Bytes;
 
 pub(super) const FEWEST_DIGITS: usize = 3;
-const BRACKETS_AND_COLON: usize = 3;
+pub(super) const WHOLE_CODE: u8 = b':';
+pub(super) const CUT_CODE: u8 = b'~';
+const BRACKETS_AND_SIGN: usize = 3;
 const BRACKETS: usize = 2;
 
 pub(super) struct Label<'a> {
@@ -23,16 +25,19 @@ impl Label<'_> {
         mask
     }
 
-    /// Returns `[PHONE:9c1f03ab72de***]`, `[PHONE:9c1f]`, `[P:9c1f03]` or `***`: what fits.
+    /// Returns `[PHONE:9c1f03ab72de***]`, `[PHONE~9c1f]`, `[P~9c1f03]` or `***`: what fits.
     fn of_length(&self, length: usize) -> Vec<u8> {
-        let digits_after = |name: &str| length.saturating_sub(name.len() + BRACKETS_AND_COLON);
+        let digits_after = |name: &str| length.saturating_sub(name.len() + BRACKETS_AND_SIGN);
         let names = [self.name, self.short_name];
         let name = names
             .into_iter()
             .find(|name| digits_after(name) >= FEWEST_DIGITS);
         let text = if let Some(name) = name {
-            let digits = self.code.get(..digits_after(name)).unwrap_or(self.code);
-            format!("[{name}:{digits}")
+            let (sign, digits) = match self.code.get(..digits_after(name)) {
+                Some(digits) if digits != self.code => (CUT_CODE, digits),
+                _ => (WHOLE_CODE, self.code),
+            };
+            format!("[{name}{}{digits}", char::from(sign))
         } else if length >= self.name.len() + BRACKETS {
             format!("[{}", self.name)
         } else {
@@ -70,10 +75,10 @@ mod tests {
         for (length, expected) in [
             (24, "[PHONE:9c1f03ab72de****]"),
             (20, "[PHONE:9c1f03ab72de]"),
-            (19, "[PHONE:9c1f03ab72d]"),
-            (11, "[PHONE:9c1]"),
-            (10, "[P:9c1f03]"),
-            (7, "[P:9c1]"),
+            (19, "[PHONE~9c1f03ab72d]"),
+            (11, "[PHONE~9c1]"),
+            (10, "[P~9c1f03]"),
+            (7, "[P~9c1]"),
             (6, "******"),
             (1, "*"),
             (0, ""),
@@ -81,12 +86,12 @@ mod tests {
             assert_eq!(label("PHONE", "P", &"x".repeat(length)), expected);
         }
         assert_eq!(label("IP", "IP", "8.8.8.8"), "[IP***]");
-        assert_eq!(label("IP", "IP", "10.0.0.1"), "[IP:9c1]");
+        assert_eq!(label("IP", "IP", "10.0.0.1"), "[IP~9c1]");
     }
 
     #[test]
     fn line_breaks_stay_at_their_places() {
-        assert_eq!(label("NAME", "N", "Olena Koval\nx\n"), "[NAME:9c1f]\n*\n");
+        assert_eq!(label("NAME", "N", "Olena Koval\nx\n"), "[NAME~9c1f]\n*\n");
         assert_eq!(label("NAME", "N", "\nOlena"), "\n*****");
     }
 }

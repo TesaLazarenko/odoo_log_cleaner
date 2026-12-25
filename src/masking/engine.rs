@@ -4,7 +4,7 @@ use std::iter;
 use std::ops::Range;
 
 use crate::bytes::Bytes;
-use crate::detect::{Detector, Method, SHORTEST_PIN, Span, Surroundings};
+use crate::detect::{Detector, Method, SHORTEST_PIN, Span, Surroundings, is_placeholder};
 use crate::log::entry::Entry;
 use crate::log::filter::Filter;
 use crate::log::json;
@@ -13,6 +13,7 @@ use crate::log::record::{Format, Header, Layout, Records};
 use crate::masking::kind::Kind;
 use crate::masking::known::{Collector, Known};
 use crate::masking::mask::{Masker, Mode, Secret};
+use crate::masking::padded::asterisks;
 use crate::masking::view::View;
 
 pub(crate) struct Block {
@@ -107,8 +108,8 @@ fn keep_number(mut mask: Vec<u8>) -> Vec<u8> {
     mask
 }
 
-/// Adds the findings of the other view, except those that differ only by the remains of codes
-/// such as `3D`.
+/// Adds the findings of the other view, except those that differ from the known ones or from a mask
+/// only by the remains of codes such as `3D`.
 fn merge(found: &mut Vec<Finding>, others: Vec<Finding>) {
     const LONGEST_CODE_REMAINS: usize = 3;
     let known = joined(
@@ -121,11 +122,15 @@ fn merge(found: &mut Vec<Finding>, others: Vec<Finding>) {
         let uncovered = pieces.map(|piece| piece.len() - covered(&known, piece));
         uncovered.sum::<usize>()
     };
+    let is_masked = |finding: &Finding| {
+        let value = finding.value.strip_prefix(b"3D");
+        value.is_some_and(is_placeholder)
+    };
     let before = found.len();
     found.extend(others.into_iter().filter(|finding| {
         let length: usize = finding.pieces.iter().map(Range::len).sum();
         let missed = missed(finding);
-        missed == length || missed > LONGEST_CODE_REMAINS
+        !is_masked(finding) && (missed == length || missed > LONGEST_CODE_REMAINS)
     }));
     if found.len() > before {
         found.sort_by_key(Finding::start);
@@ -458,7 +463,8 @@ impl Engine {
         finding.pieces.iter().cloned().zip(masks).collect()
     }
 
-    /// Masks the pieces together: an escape may be cut between them.
+    /// Puts a label in the first piece; made-up values take all pieces together, because an escape
+    /// may be cut between them.
     fn masks_of_same_length(
         &self,
         record: &[u8],
@@ -469,12 +475,18 @@ impl Engine {
         let raw: Vec<&[u8]> = pieces
             .map(|piece| record.cut(piece.start, piece.end))
             .collect();
+        let first = raw.first().map_or(0, |piece| piece.len());
         let raw = raw.concat();
         let quote = finding.quote;
+        let has_label = self.masker.mode() == Mode::PaddedLabel;
         let has_place_for_quotes = finding.pieces.len() == 1 && raw.len() > 2 * quote.len();
-        let mut mask = if quote.is_empty() {
+        let mut mask = if quote.is_empty() && has_label {
+            let mut mask = self.masker.same_length(secret, raw.cut(0, first));
+            mask.extend(asterisks(raw.tail(first)));
+            mask
+        } else if quote.is_empty() {
             self.masker.same_length(secret, &raw)
-        } else if self.masker.mode() == Mode::PaddedLabel && has_place_for_quotes {
+        } else if has_label && has_place_for_quotes {
             let inner = raw.cut(quote.len(), raw.len() - quote.len());
             [quote, &self.masker.same_length(secret, inner), quote].concat()
         } else {

@@ -57,17 +57,6 @@ impl Kind {
             Self::Ip => "IP",
         }
     }
-
-    /// Tells whether labels have this name without any settings of the user.
-    pub(crate) fn is_name_of_label(name: &[u8]) -> bool {
-        let builtin = BUILTIN.iter().copied();
-        let mut known = builtin.chain([(Self::KNOWN_VALUE, KNOWN_VALUE_NAME)]);
-        known.any(|(kind, full_name)| {
-            let is_name = name.eq_ignore_ascii_case(full_name.as_bytes())
-                || name == kind.short_name().as_bytes();
-            kind.has_label() && is_name
-        })
-    }
 }
 
 #[derive(Clone, Debug)]

@@ -21,29 +21,24 @@ happens on your computer: the program does not use the network.
 
 ## Installation
 
-**Ready program.** The page [Releases](https://github.com/TesaLazarenko/odoo_log_cleaner/releases/latest) has files for Linux on
+**Prebuilt program.** The [Releases](https://github.com/TesaLazarenko/odoo_log_cleaner/releases/latest) page has files for Linux on
 AMD64 (Intel, AMD) and ARM64 processors. They work on any common distribution and do not need Rust.
-`uname -m` shows your processor: `x86_64` is AMD64, `aarch64` is ARM64.
-
-For AMD64:
+The command itself picks the file for your processor:
 
 ```bash
-curl -fsSL https://github.com/TesaLazarenko/odoo_log_cleaner/releases/latest/download/olc-linux-amd64.tar.gz | tar -xz && sudo install olc-linux-amd64/olc /usr/local/bin/olc
-```
-
-For ARM64:
-
-```bash
-curl -fsSL https://github.com/TesaLazarenko/odoo_log_cleaner/releases/latest/download/olc-linux-arm64.tar.gz | tar -xz && sudo install olc-linux-arm64/olc /usr/local/bin/olc
+arch=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+url=https://github.com/TesaLazarenko/odoo_log_cleaner/releases/latest/download
+curl -fsSL $url/olc-linux-$arch.tar.gz | tar -xz &&
+  sudo install olc-linux-$arch/olc /usr/local/bin/olc
 ```
 
 To update, repeat the same command. The checksums of the archives are in the file `SHA256SUMS` next to
 them.
 
-**Build from source.** You need [rustup](https://rustup.rs) and a C compiler (`gcc` or `clang`). In the
-folder of the project run:
+**Build from source.** You need [rustup](https://rustup.rs) and a C compiler (`gcc` or `clang`):
 
 ```bash
+git clone https://github.com/TesaLazarenko/odoo_log_cleaner && cd odoo_log_cleaner
 cargo install --path .
 ```
 
@@ -51,7 +46,8 @@ After that the command `olc` is available in the terminal. `olc --help` tells wh
 and `olc clean --help` shows examples of one command. `-h` gives a short list of options.
 
 **Language.** The program speaks English by default. Choose Ukrainian for one command with
-`--lang uk`, or for all of them with a variable:
+`--lang uk`, or for all of them with the variable `OLC_LANG` (for `zsh` the file is `~/.zshrc`).
+Then open a new terminal:
 
 ```bash
 echo 'export OLC_LANG=uk' >> ~/.bashrc
@@ -63,7 +59,8 @@ that scripts work the same way. Masks and the log itself do not depend on the la
 **Completion with Tab.** Run the command for your shell once and open a new terminal:
 
 ```bash
-mkdir -p ~/.local/share/bash-completion/completions && olc completions bash > ~/.local/share/bash-completion/completions/olc
+mkdir -p ~/.local/share/bash-completion/completions &&
+  olc completions bash > ~/.local/share/bash-completion/completions/olc
 ```
 
 ```bash
@@ -71,7 +68,8 @@ mkdir -p ~/.zfunc && olc completions zsh > ~/.zfunc/_olc
 ```
 
 ```bash
-mkdir -p ~/.config/fish/completions && olc completions fish > ~/.config/fish/completions/olc.fish
+mkdir -p ~/.config/fish/completions &&
+  olc completions fish > ~/.config/fish/completions/olc.fish
 ```
 
 `bash` needs the package `bash-completion`. For `zsh`, `~/.zshrc` must have the line
@@ -97,6 +95,8 @@ A line before and after:
 … res_users: Login successful for db:odoo17 login:[EMAIL:9139092c8223] from 249.67.79.63
 ```
 
+`[EMAIL:9139092c8223]` is a label: the kind of the value and its code. Equal values have equal labels.
+
 The original does not change unless you add `--in-place`.
 
 ## Which command to choose
@@ -104,10 +104,10 @@ The original does not change unless you add `--in-place`.
 | What you need | Command |
 |---|---|
 | Understand the log: period, errors, requests, logins | `olc inspect odoo.log` |
-| See which secrets the log has and in which lines | `olc scan odoo.log` |
+| See which secrets the log has and in which lines | `olc scan odoo.log --list` |
 | Get a masked file | `olc clean odoo.log -o clean.log` |
 | Check the finished file | `olc check clean.log` |
-| Read a log masked, also a live one | `olc stream odoo.log` |
+| Read a masked log, also a live one | `olc stream odoo.log` |
 | Open a huge log without a copy on the disk | `olc mount odoo.log ./view` |
 | Find out which label stands for a value | `olc label email --key-file key` |
 | Try the rules on an example | `olc rules test` |
@@ -207,7 +207,7 @@ see it.
 A token of 38 characters becomes a label that also has exactly 38 characters, together with the
 brackets, the name, the colon and the asterisks:
 
-```
+```text
 Zq8Kx2Lm9Vb4Nc7Pw3Rt6Ys1Hd5Jf0Ga8Ue2Io
 [TOKEN:7234fb327bc6******************]
 ```
@@ -217,7 +217,7 @@ Zq8Kx2Lm9Vb4Nc7Pw3Rt6Ys1Hd5Jf0Ga8Ue2Io
   from it without the key. Equal values have equal codes, so you can see where else the same token is.
 - `*` fills the label up to the length of the original.
 
-The shorter the value, the less fits:
+The shorter the value, the less fits. The length is in bytes: a Cyrillic letter takes two.
 
 | Value | Label |
 |---|---|
@@ -225,11 +225,10 @@ The shorter the value, the less fits:
 | a phone, 10 characters | `[P~89fb4e]`: a short name |
 | a session in a request line, 8 characters | `[S~9c1f]` |
 | the IP `8.8.8.8` | `[IP***]`: only the kind |
-| a name, 5 characters | `*****` |
+| the name `Anton` | `*****` |
 | a password or a card | always asterisks |
 
-The sign `~` instead of the colon means that only the beginning of the code fits. So a label is not taken
-for a value that a program wrote itself, such as `[TOKEN:123456]`: that one is hidden.
+The sign `~` instead of the colon means that only the beginning of the code fits.
 
 Short names: `P` is a phone, `S` a session, `E` an email, `L` a login, `N` a name, `A` an address, `T` a
 token, `ID` a document, `C` your own value. Short codes of different values are sometimes equal, so use
@@ -241,7 +240,7 @@ token, `ID` a document, `C` your own value. Short codes of different values are 
 The less data you share, the lower the risk. The selection works in `inspect`, `scan`, `clean` and
 `stream`.
 
-**A log of a period.** For example, of November in the time of Kyiv:
+**A log for a period.** For example, for November in Kyiv time:
 
 ```bash
 olc clean odoo.log -o november.log --since 2026-11-01 --until 2026-11-30 --tz Europe/Kyiv
@@ -276,14 +275,14 @@ olc stream --only http,payment --grep "webhook" odoo.log
   `2026-10-31 22:00`.
 - Several values are separated by commas. If there are several options, a record must match all of them.
 - A record stays whole, together with its traceback.
-- A period is found also in a log glued from several ones. For this the program looks at the time of all
+- A period is also found in a log joined from several ones. For this the program looks at the time of all
   records.
-- `--grep` searches the masked text, so it cannot find a password or an email. Search for a label or for
-  the words nearby.
+- `--grep` searches the masked text, so it cannot find a password or an email. Search for the words
+  nearby or for a label (with the same `--key-file`).
 
 ## What is masked
 
-| Kind | What it is | Mask |
+| Kind | What it is | Mask in the mode `label` |
 |---|---|---|
 | `password` | passwords and their hashes, PIN codes, one-time codes, SMTP authorisation, private keys | `[PASSWORD]` |
 | `card` | card numbers | `[CARD]` |
@@ -295,17 +294,17 @@ olc stream --only http,payment --grep "webhook" odoo.log
 | `phone` | phone numbers | `[PHONE:…]` |
 | `login` | logins that do not look like an email | `[LOGIN:…]` |
 | `name`, `address` | names and addresses, only in fields with a known name and in table rows from PostgreSQL errors | `[NAME:…]`, `[ADDRESS:…]` |
-| `ip` | IP addresses, except local ones | a made-up address |
+| `ip` | IP addresses, also of a local network; `127.0.0.1` stays | a made-up address |
 
-**The label** after the colon is the same for equal values. It shows that several records are about one
-person, but not who it is. Passwords and cards have no labels: otherwise one could see that two users
+**The code** after the colon is the same for equal values. It shows that several records are about one
+person, but not who it is. Passwords and cards have no code: otherwise one could see that two users
 have the same password.
 
 **The program does not recognise:**
 
 - names, addresses, companies and contract numbers in free text;
 - fields of your own modules, if their name does not look like `password`, `token`, `secret` and so on;
-- short tokens, up to 20 characters, without a known name nearby;
+- tokens without a known name nearby, if they are shorter than 20 characters (32 with `-` or `_`);
 - passport and tax numbers without the name of a field nearby;
 - phone numbers without the name of a field that are not written with `+`.
 
@@ -317,7 +316,7 @@ A customer reports an error, and the log has a label instead of the address. To 
 the key while cleaning:
 
 ```bash
-olc clean odoo.log -o clean.log --key-file key   # if there is no file key, the program creates it
+olc clean odoo.log -o clean.log --key-file key   # creates the file key if there is none
 olc label email --key-file key                   # type the address, Enter, then Ctrl+D
 grep -F '[EMAIL:9139092c8223]' clean.log         # put the label you got here
 ```
@@ -383,8 +382,9 @@ olc clean odoo.log -o clean.log --known-values names.txt
 ```
 
 Such values become `[CUSTOM:…]` everywhere, also in the name of the database and of the container at the
-beginning of a record. The match must be exact: `John Smith` does not hide `JOHN SMITH` or `Smith, John`,
-so add the forms you need as separate lines. The file must be in UTF-8. It has personal data, do not share
+beginning of a record. Capital and small Latin letters are the same, but the rest must
+match exactly: `John Smith` hides `JOHN SMITH`, but not `Smith, John`, so add the forms you need as
+separate lines. The file must be in UTF-8. It has personal data, do not share
 it with the log.
 
 ## Use in scripts

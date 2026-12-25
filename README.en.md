@@ -12,8 +12,31 @@ the decisions is in Ukrainian.
 
 ## Installation
 
-Ready files for Linux (AMD64 and ARM64) are on the page [Releases](https://github.com/TesaLazarenko/odoo_log_cleaner/releases/latest),
-the commands to install them are in the [guide](docs/USER_GUIDE.en.md#installation). To build from source:
+The ready program works on any common Linux and does not need Rust. `uname -m` shows your processor.
+
+**AMD64** (Intel, AMD; `x86_64`):
+
+```bash
+curl -fsSL https://github.com/TesaLazarenko/odoo_log_cleaner/releases/latest/download/olc-linux-amd64.tar.gz | tar -xz && sudo install olc-linux-amd64/olc /usr/local/bin/olc
+```
+
+**ARM64** (`aarch64`):
+
+```bash
+curl -fsSL https://github.com/TesaLazarenko/odoo_log_cleaner/releases/latest/download/olc-linux-arm64.tar.gz | tar -xz && sudo install olc-linux-arm64/olc /usr/local/bin/olc
+```
+
+Check that it works:
+
+```bash
+olc --version
+```
+
+To update, repeat the command of the installation. `olc mount` also needs `/dev/fuse` and the package
+`fuse3`. All versions and checksums are on the page [Releases](https://github.com/TesaLazarenko/odoo_log_cleaner/releases), completion with
+Tab is described in the [guide](docs/USER_GUIDE.en.md#installation).
+
+**From source** (you need [rustup](https://rustup.rs) and a C compiler), in the folder of the project:
 
 ```bash
 cargo install --path .

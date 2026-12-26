@@ -9,7 +9,7 @@ use crate::cli::{RuleOptions, choose_mode};
 use crate::config::Settings;
 use crate::detect::CustomRule;
 use crate::error::{Action, Error, Result};
-use crate::language::{pick, tr};
+use crate::language::{Language, mark, tr};
 use crate::masking::kind::Kind;
 use crate::masking::mask::Key;
 
@@ -23,53 +23,39 @@ pub(crate) struct Options {
 
 #[derive(Clone, Copy, Debug, Subcommand)]
 enum Request {
-    #[command(about = pick(
-        "Прочитати текст зі стандартного вводу й пояснити, що спрацювало",
-        "Read a text from the standard input and explain which rules matched"
-    ))]
+    #[command(about = tr!("Read a text from the standard input and explain which rules matched"))]
     Test,
 }
 
-const DESCRIPTIONS: [(Kind, &str, &str); 12] = [
+const DESCRIPTIONS: [(Kind, &str); 12] = [
     (
         Kind::Password,
-        "паролі, хеші паролів, SMTP-авторизація, приватні ключі",
-        "passwords, their hashes, SMTP authorisation, private keys",
+        mark!("passwords, their hashes, SMTP authorisation, private keys"),
     ),
-    (Kind::Card, "номери карток", "card numbers"),
+    (Kind::Card, mark!("card numbers")),
     (
         Kind::Token,
-        "API-ключі, JWT, OAuth, токени в посиланнях, вебхуки, підписи, cookies, випадкові рядки",
-        "API keys, JWT, OAuth, tokens in links, webhooks, signatures, cookies, random strings",
+        mark!(
+            "API keys, JWT, OAuth, tokens in links, webhooks, signatures, cookies, random strings"
+        ),
     ),
-    (Kind::Session, "ідентифікатори сесій", "session identifiers"),
-    (Kind::Iban, "банківські рахунки", "bank accounts"),
+    (Kind::Session, mark!("session identifiers")),
+    (Kind::Iban, mark!("bank accounts")),
     (
         Kind::Identity,
-        "документи, податкові номери й дати народження в полях із відомою назвою",
-        "documents, tax numbers and birthdays in fields with a known name",
+        mark!("documents, tax numbers and birthdays in fields with a known name"),
     ),
-    (Kind::Email, "адреси email", "email addresses"),
-    (Kind::Phone, "телефони", "phone numbers"),
-    (
-        Kind::Login,
-        "логіни, не схожі на email",
-        "logins that do not look like an email",
-    ),
-    (
-        Kind::Name,
-        "імена в полях із відомою назвою",
-        "names in fields with a known name",
-    ),
+    (Kind::Email, mark!("email addresses")),
+    (Kind::Phone, mark!("phone numbers")),
+    (Kind::Login, mark!("logins that do not look like an email")),
+    (Kind::Name, mark!("names in fields with a known name")),
     (
         Kind::Address,
-        "поштові адреси в полях із відомою назвою",
-        "postal addresses in fields with a known name",
+        mark!("postal addresses in fields with a known name"),
     ),
     (
         Kind::Ip,
-        "IPv4 та IPv6, крім 127.x, ::1, 0.0.0.0 і масок мережі",
-        "IPv4 and IPv6, except 127.x, ::1, 0.0.0.0 and network masks",
+        mark!("IPv4 and IPv6, except 127.x, ::1, 0.0.0.0 and network masks"),
     ),
 ];
 
@@ -82,38 +68,28 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
 }
 
 fn list(settings: &Settings, output: &mut dyn Write) -> Result<()> {
-    writeln!(output, "{}", tr!("Вбудовані правила:", "Built-in rules:"))?;
-    for (kind, ukrainian, english) in DESCRIPTIONS {
-        let text = pick(ukrainian, english);
+    writeln!(output, "{}", tr!("Built-in rules:"))?;
+    for (kind, english) in DESCRIPTIONS {
+        let text = Language::current().text(english);
         let name = settings.names.name(kind);
         let is_disabled = settings.disabled.contains(&kind);
-        let state = if is_disabled {
-            pick(" (вимкнено)", " (disabled)")
-        } else {
-            ""
-        };
+        let state = if is_disabled { tr!(" (disabled)") } else { "" };
         writeln!(output, "  {name:<10} {text}{state}")?;
     }
     let Some(path) = &settings.path else {
-        writeln!(
-            output,
-            "{}",
-            tr!("\nФайлу налаштувань немає.", "\nThere is no settings file.")
-        )?;
+        writeln!(output, "{}", tr!("\nThere is no settings file."))?;
         return Ok(());
     };
     writeln!(
         output,
         "{}",
-        tr!("\nНалаштування: {}", "\nSettings: {}", path.display())
+        tr!("\nSettings: {path}", path = path.display())
     )?;
     for rule in &settings.rules {
         let (kind, name, text) = match rule {
-            CustomRule::Field(field, kind) => {
-                (kind, pick("поле", "field"), String::from_utf8_lossy(field))
-            }
+            CustomRule::Field(field, kind) => (kind, tr!("field"), String::from_utf8_lossy(field)),
             CustomRule::Pattern(pattern, kind) => {
-                (kind, pick("вираз", "expression"), pattern.as_str().into())
+                (kind, tr!("expression"), pattern.as_str().into())
             }
         };
         writeln!(
@@ -123,20 +99,12 @@ fn list(settings: &Settings, output: &mut dyn Write) -> Result<()> {
         )?;
     }
     if let Some(name) = settings.zone.as_ref().and_then(TimeZone::iana_name) {
-        writeln!(
-            output,
-            "{}",
-            tr!("  часова зона: {name}", "  time zone: {name}")
-        )?;
+        writeln!(output, "{}", tr!("  time zone: {name}", name))?;
     }
     writeln!(
         output,
         "{}",
-        tr!(
-            "  дозволених значень: {}",
-            "  allowed values: {}",
-            settings.allowed.len()
-        )
+        tr!("  allowed values: {count}", count = settings.allowed.len())
     )?;
     Ok(())
 }
@@ -144,19 +112,12 @@ fn list(settings: &Settings, output: &mut dyn Write) -> Result<()> {
 fn test(settings: Settings, output: &mut dyn Write) -> Result<()> {
     let mut input = io::stdin().lock();
     if input.is_terminal() {
-        eprintln!(
-            "{}",
-            tr!(
-                "Введіть текст; Ctrl+D завершує введення.",
-                "Type a text; Ctrl+D ends the input."
-            )
-        );
+        eprintln!("{}", tr!("Type a text; Ctrl+D ends the input."));
     }
     let mut text = Vec::new();
-    input.read_to_end(&mut text).map_err(Error::file(
-        Action::Read,
-        pick("стандартний вхід", "standard input").as_ref(),
-    ))?;
+    input
+        .read_to_end(&mut text)
+        .map_err(Error::file(Action::Read, tr!("standard input").as_ref()))?;
     let mode = choose_mode(None, settings.mode);
     let engine = settings.engine(mode, &Key::random()?)?;
     let (cleaned, findings) = engine.clean_text(&text);
@@ -166,11 +127,7 @@ fn test(settings: Settings, output: &mut dyn Write) -> Result<()> {
     }
     writeln!(output)?;
     if findings.is_empty() {
-        writeln!(
-            output,
-            "{}",
-            tr!("Жодне правило не спрацювало.", "No rule matched.")
-        )?;
+        writeln!(output, "{}", tr!("No rule matched."))?;
     }
     for finding in findings {
         let name = engine.masker().names().name(finding.span.kind);
@@ -181,9 +138,12 @@ fn test(settings: Settings, output: &mut dyn Write) -> Result<()> {
             output,
             "{}",
             tr!(
-                "{name}: {method}/{}, з байта {start}, довжина {length}",
-                "{name}: {method}/{}, from byte {start}, length {length}",
-                rule.name
+                "{name}: {method}/{rule}, from byte {start}, length {length}",
+                name,
+                method,
+                rule = rule.name,
+                start,
+                length
             )
         )?;
     }

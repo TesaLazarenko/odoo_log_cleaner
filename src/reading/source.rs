@@ -86,9 +86,8 @@ impl Source {
         let metadata = file.metadata().map_err(Error::file(Action::Open, path))?;
         if !metadata.is_file() {
             return Err(Error::Invalid(tr!(
-                "{} – не звичайний файл",
-                "{} is not a regular file",
-                path.display()
+                "{path} is not a regular file",
+                path = path.display()
             )));
         }
         let mut source = Self {
@@ -344,9 +343,8 @@ impl Source {
             return Ok(());
         }
         Err(Error::Invalid(tr!(
-            "{} змінився під час обробки, його не замінено; спершу виконайте ротацію лога",
-            "{} changed during the work, it is not replaced; rotate the log first",
-            self.path.display()
+            "{path} changed during the work, it is not replaced; rotate the log first",
+            path = self.path.display()
         )))
     }
 }

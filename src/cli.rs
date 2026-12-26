@@ -1,7 +1,7 @@
 //! Command-line interface.
 
 use crate::help;
-use crate::language::{self, Language, pick, tr};
+use crate::language::{self, Language, tr};
 use crate::usage;
 use std::env;
 use std::ffi::OsString;
@@ -27,10 +27,7 @@ use crate::masking::mask::Mode;
 #[command(
     name = "olc",
     version,
-    about = pick(
-        "Робота з логами Odoo 17–20: огляд, пошук чутливих даних і їх маскування",
-        "Work with logs of Odoo 17–20: overview, search for sensitive data and masking"
-    ),
+    about = tr!("Work with logs of Odoo 17–20: overview, search for sensitive data and masking"),
     arg_required_else_help = true
 )]
 struct Cli {
@@ -40,51 +37,27 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    #[command(about = pick(
-        "Показати, що це за лог і що в ньому відбувається",
-        "Show what the log is and what happens in it"
-    ))]
+    #[command(about = tr!("Show what the log is and what happens in it"))]
     Inspect(inspect::Options),
-    #[command(about = pick(
-        "Знайти чутливі дані, нічого не змінюючи",
-        "Find sensitive data without changing anything"
-    ))]
+    #[command(about = tr!("Find sensitive data without changing anything"))]
     Scan(scan::Options),
-    #[command(about = pick("Створити замаскований файл", "Create a masked file"))]
+    #[command(about = tr!("Create a masked file"))]
     Clean(clean::Options),
-    #[command(about = pick(
-        "Маскувати лог під час читання: файл, архів, стандартний вхід або живий лог",
-        "Mask a log while reading: a file, an archive, the standard input or a live log"
-    ))]
+    #[command(about = tr!("Mask a log while reading: a file, an archive, the standard input or a live log"))]
     Stream(stream::Options),
-    #[command(about = pick(
-        "Показати лог замаскованим файлом у папці, не створюючи копії",
-        "Show the log as a masked file in a folder without making a copy"
-    ))]
+    #[command(about = tr!("Show the log as a masked file in a folder without making a copy"))]
     #[cfg(target_os = "linux")]
     Mount(mount::Options),
-    #[command(about = pick("Прибрати те, що зробив mount", "Remove what mount has made"))]
+    #[command(about = tr!("Remove what mount has made"))]
     #[cfg(target_os = "linux")]
     Unmount(unmount::Options),
-    #[command(about = pick(
-        "Перевірити, що у файлі не лишилося чутливих даних",
-        "Check that no sensitive data is left in the file"
-    ))]
+    #[command(about = tr!("Check that no sensitive data is left in the file"))]
     Check(check::Options),
-    #[command(about = pick(
-        "Дізнатися, яка мітка відповідає значенню",
-        "Find out which label stands for a value"
-    ))]
+    #[command(about = tr!("Find out which label stands for a value"))]
     Label(label::Options),
-    #[command(about = pick(
-        "Показати правила або перевірити їх на прикладі",
-        "Show the rules or try them on an example"
-    ))]
+    #[command(about = tr!("Show the rules or try them on an example"))]
     Rules(rules::Options),
-    #[command(about = pick(
-        "Створити скрипт, щоб клавіша Tab доповнювала команди",
-        "Make a script with which the Tab key completes the commands"
-    ))]
+    #[command(about = tr!("Make a script with which the Tab key completes the commands"))]
     Completions(completions::Options),
 }
 
@@ -94,20 +67,14 @@ pub(crate) struct ReadOptions {
     #[arg(
         long,
         value_enum,
-        value_name = pick("ФОРМАТ", "FORMAT"),
-        help = pick(
-            "Формат лога; типово визначається автоматично",
-            "Format of the log; detected automatically by default"
-        )
+        value_name = tr!("FORMAT"),
+        help = tr!("Format of the log; detected automatically by default")
     )]
     pub(crate) format: Option<FormatName>,
     #[arg(
         long,
         value_name = "N",
-        help = pick(
-            "Кількість потоків; типово за кількістю ядер",
-            "Number of threads; by default as many as there are cores"
-        )
+        help = tr!("Number of threads; by default as many as there are cores")
     )]
     threads: Option<u16>,
 }
@@ -131,22 +98,16 @@ impl ReadOptions {
 pub(crate) struct RuleOptions {
     #[arg(
         long,
-        value_name = pick("ФАЙЛ", "FILE"),
+        value_name = tr!("FILE"),
         value_hint = ValueHint::FilePath,
-        help = pick(
-            "Файл налаштувань; типово olc.toml у поточній папці",
-            "Settings file; by default olc.toml in the current folder"
-        )
+        help = tr!("Settings file; by default olc.toml in the current folder")
     )]
     config: Option<PathBuf>,
     #[arg(
         long,
-        value_name = pick("ФАЙЛ", "FILE"),
+        value_name = tr!("FILE"),
         value_hint = ValueHint::FilePath,
-        help = pick(
-            "Файл зі значеннями, які треба сховати обов'язково, по одному в рядку",
-            "File with values that must be hidden, one per line"
-        )
+        help = tr!("File with values that must be hidden, one per line")
     )]
     known_values: Option<PathBuf>,
 }
@@ -163,11 +124,11 @@ impl RuleOptions {
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub(crate) enum FormatName {
-    #[value(help = pick("Звичайний текстовий лог Odoo", "Ordinary text log of Odoo"))]
+    #[value(help = tr!("Ordinary text log of Odoo"))]
     Text,
-    #[value(help = pick("JSON-лог Odoo 20", "JSON log of Odoo 20"))]
+    #[value(help = tr!("JSON log of Odoo 20"))]
     Json,
-    #[value(help = pick("Довільний текст", "Any text"))]
+    #[value(help = tr!("Any text"))]
     Plain,
 }
 
@@ -186,20 +147,20 @@ pub(crate) fn command() -> clap::Command {
     let language = Arg::new("lang")
         .long("lang")
         .global(true)
-        .value_name(pick("МОВА", "LANGUAGE"))
+        .value_name(tr!("LANGUAGE"))
         .value_parser(EnumValueParser::<Language>::new())
         .hide_possible_values(true)
         .help_heading(help::general())
-        .help(pick(
-            "Мова програми: uk або en; типово en або змінна OLC_LANG",
-            "Language of the program: uk or en; by default en or the variable OLC_LANG",
+        .help(tr!(
+            "Language of the program: {languages}; by default en or the variable OLC_LANG",
+            languages = Language::codes()
         ));
     let version = Arg::new("version")
         .short('V')
         .long("version")
         .action(ArgAction::Version)
         .help_heading(help::general())
-        .help(pick("Показати версію", "Show the version"));
+        .help(tr!("Show the version"));
     let command = explained(Cli::command(), "olc");
     command
         .disable_version_flag(true)
@@ -218,15 +179,12 @@ fn explained(command: clap::Command, name: &str) -> clap::Command {
         .long("help")
         .action(ArgAction::Help)
         .help_heading(help::general())
-        .help(pick(
-            "Показати довідку: -h – коротку, --help – з прикладами",
-            "Show the help: -h is short, --help has examples",
-        ));
+        .help(tr!("Show the help: -h is short, --help has examples"));
     let command = command
         .disable_help_flag(true)
         .disable_help_subcommand(true)
-        .subcommand_value_name(pick("КОМАНДА", "COMMAND"))
-        .subcommand_help_heading(pick("Команди", "Commands"));
+        .subcommand_value_name(tr!("COMMAND"))
+        .subcommand_help_heading(tr!("Commands"));
     let command = command.arg(help);
     match help::details(name) {
         Some(details) => command.after_long_help(details),
@@ -273,7 +231,7 @@ pub fn run() -> ExitCode {
 }
 
 fn failure(error: &Error) -> ExitCode {
-    usage::complain(&tr!("Помилка: {error}\n", "Error: {error}\n"));
+    usage::complain(&tr!("Error: {error}\n", error));
     ExitCode::from(2)
 }
 

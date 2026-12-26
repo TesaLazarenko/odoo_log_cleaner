@@ -25,7 +25,7 @@ fn redacted(text: &str) -> String {
 
 fn assert_redacted(cases: &[(&str, &str)]) {
     for (text, expected) in cases {
-        assert_eq!(redacted(text), *expected, "для {text}");
+        assert_eq!(redacted(text), *expected, "for {text}");
     }
 }
 

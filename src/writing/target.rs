@@ -96,14 +96,14 @@ pub(crate) fn replaceable(path: &Path, force: bool) -> Result<PathBuf> {
     let is_ordinary = file.metadata().is_ok_and(|data| data.is_file());
     if !is_ordinary {
         return Err(Error::Invalid(tr!(
-            "{shown} – не звичайний файл; для каналу чи пристрою є stream",
-            "{shown} is not a regular file; for a pipe or a device there is stream"
+            "{shown} is not a regular file; for a pipe or a device there is stream",
+            shown
         )));
     }
     if !force {
         return Err(Error::Invalid(tr!(
-            "{shown} уже існує; щоб перезаписати, додайте --force",
-            "{shown} already exists; to overwrite it, add --force"
+            "{shown} already exists; to overwrite it, add --force",
+            shown
         )));
     }
     Ok(file)

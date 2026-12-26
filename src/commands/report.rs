@@ -9,7 +9,7 @@ use super::{Outcome, for_blocks, grouped};
 use crate::bytes::{Bytes, count_lines};
 use crate::detect::Rule;
 use crate::error::Result;
-use crate::language::{pick, tr};
+use crate::language::tr;
 use crate::log::record::Layout;
 use crate::masking::engine::{Block, Engine, Finding};
 use crate::masking::kind::Kind;
@@ -145,29 +145,21 @@ impl<'a> Report<'a> {
             return Ok(());
         }
         if self.groups.is_empty() {
-            writeln!(
-                output,
-                "{}",
-                tr!("Чутливих даних не знайдено.", "No sensitive data found.")
-            )?;
+            writeln!(output, "{}", tr!("No sensitive data found."))?;
             return Ok(());
         }
         writeln!(
             output,
             "{}",
-            tr!(
-                "Знайдено чутливих значень: {}\n",
-                "Sensitive values found: {}\n",
-                grouped(total)
-            )
+            tr!("Sensitive values found: {total}\n", total = grouped(total))
         )?;
         writeln!(
             output,
             "{:<10} {:<26} {:>12}  {}",
-            pick("ТИП", "KIND"),
-            pick("ПРАВИЛО", "RULE"),
-            pick("КІЛЬКІСТЬ", "COUNT"),
-            pick("ПЕРШЕ МІСЦЕ", "FIRST PLACE")
+            tr!("KIND"),
+            tr!("RULE"),
+            tr!("COUNT"),
+            tr!("FIRST PLACE")
         )?;
         for (kind, rule, group) in rows {
             let count = grouped(group.count);

@@ -1,0 +1,925 @@
+msgid ""
+msgstr ""
+"Language: uk\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Work with logs of Odoo 17–20: overview, search for sensitive data and masking"
+msgstr "Робота з логами Odoo 17–20: огляд, пошук чутливих даних і їх маскування"
+
+msgid "Show what the log is and what happens in it"
+msgstr "Показати, що це за лог і що в ньому відбувається"
+
+msgid "Find sensitive data without changing anything"
+msgstr "Знайти чутливі дані, нічого не змінюючи"
+
+msgid "Create a masked file"
+msgstr "Створити замаскований файл"
+
+msgid "Mask a log while reading: a file, an archive, the standard input or a live log"
+msgstr "Маскувати лог під час читання: файл, архів, стандартний вхід або живий лог"
+
+msgid "Show the log as a masked file in a folder without making a copy"
+msgstr "Показати лог замаскованим файлом у папці, не створюючи копії"
+
+msgid "Remove what mount has made"
+msgstr "Прибрати те, що зробив mount"
+
+msgid "Check that no sensitive data is left in the file"
+msgstr "Перевірити, що у файлі не лишилося чутливих даних"
+
+msgid "Find out which label stands for a value"
+msgstr "Дізнатися, яка мітка відповідає значенню"
+
+msgid "Show the rules or try them on an example"
+msgstr "Показати правила або перевірити їх на прикладі"
+
+msgid "Make a script with which the Tab key completes the commands"
+msgstr "Створити скрипт, щоб клавіша Tab доповнювала команди"
+
+msgid "FORMAT"
+msgstr "ФОРМАТ"
+
+msgid "Format of the log; detected automatically by default"
+msgstr "Формат лога; типово визначається автоматично"
+
+msgid "Number of threads; by default as many as there are cores"
+msgstr "Кількість потоків; типово за кількістю ядер"
+
+msgid "FILE"
+msgstr "ФАЙЛ"
+
+msgid "Settings file; by default olc.toml in the current folder"
+msgstr "Файл налаштувань; типово olc.toml у поточній папці"
+
+msgid "File with values that must be hidden, one per line"
+msgstr "Файл зі значеннями, які треба сховати обов'язково, по одному в рядку"
+
+msgid "Ordinary text log of Odoo"
+msgstr "Звичайний текстовий лог Odoo"
+
+msgid "JSON log of Odoo 20"
+msgstr "JSON-лог Odoo 20"
+
+msgid "Any text"
+msgstr "Довільний текст"
+
+msgid "LANGUAGE"
+msgstr "МОВА"
+
+msgid "Show the version"
+msgstr "Показати версію"
+
+msgid "Show the help: -h is short, --help has examples"
+msgstr "Показати довідку: -h – коротку, --help – з прикладами"
+
+msgid "COMMAND"
+msgstr "КОМАНДА"
+
+msgid "Commands"
+msgstr "Команди"
+
+msgid "Error: {error}\n"
+msgstr "Помилка: {error}\n"
+
+msgid "LOG"
+msgstr "ЛОГ"
+
+msgid "Cleaned logs"
+msgstr "Очищені логи"
+
+msgid "ORIGINAL"
+msgstr "ОРИГІНАЛ"
+
+msgid "The original: check that the values found in it are gone"
+msgstr "Оригінал: перевірити, що знайдені в ньому значення зникли"
+
+msgid "Show every finding, not only the summary"
+msgstr "Показати кожну знахідку, а не лише підсумок"
+
+msgid "Print the result as JSON; with --list one object per line"
+msgstr "Вивести результат у JSON; разом із --list – по об'єкту в рядку"
+
+msgid "with --against only one log can be checked"
+msgstr "із --against можна перевірити лише один лог"
+
+msgid "Warning: the original has too many different values, only a part was checked."
+msgstr "Увага: різних значень в оригіналі забагато, перевірено лише частину."
+
+msgid "Logs; several files are processed together, with the same labels"
+msgstr "Логи; кілька файлів обробляються разом, з однаковими мітками"
+
+msgid "PATH"
+msgstr "ШЛЯХ"
+
+msgid "Where to write the result; a folder for several logs. A name with .gz or .zst means to compress"
+msgstr "Куди записати результат; для кількох логів – папка. Назва на .gz або .zst – стиснути"
+
+msgid "Replace the original; together with a selection of records it needs --force"
+msgstr "Замінити оригінал; разом із відбором записів потребує --force"
+
+msgid "Overwrite an existing file; with --in-place and a selection, keep only the selected records in the log"
+msgstr "Перезаписати наявний файл; із --in-place і відбором – лишити в лозі тільки відібране"
+
+msgid "MODE"
+msgstr "РЕЖИМ"
+
+msgid "What to replace values with; label by default"
+msgstr "Чим замінювати значення; типово label"
+
+msgid "File with the key of the labels; created if it does not exist"
+msgstr "Файл із ключем міток; якщо його немає, буде створено"
+
+msgid "Faster, but known secrets are not searched for in other places of the log"
+msgstr "Швидше, але без пошуку вже знайдених секретів в інших місцях лога"
+
+msgid "--in-place with a selection will delete all other records from the original; if you want this, add --force, and if not, write the result to another file with -o"
+msgstr "--in-place із відбором видалить з оригіналу всі інші записи; якщо це потрібно, додайте --force, а якщо ні – запишіть результат в інший файл через -o"
+
+msgid "Records of the period (UTC): {period}"
+msgstr "Записи за час (UTC): {period}"
+
+msgid "{shown} is the key of the labels; choose another name for the result"
+msgstr "{shown} – це ключ міток; оберіть іншу назву для результату"
+
+msgid "{shown} is the settings file; choose another name for the result"
+msgstr "{shown} – це файл налаштувань; оберіть іншу назву для результату"
+
+msgid "{shown} is the list of values; choose another name for the result"
+msgstr "{shown} – це список значень; оберіть іншу назву для результату"
+
+msgid "{output} must be an existing folder: there are several logs"
+msgstr "{output} має бути наявною папкою: логів кілька"
+
+msgid "{path} is the original; to replace it, there is --in-place"
+msgstr "{path} – оригінал; щоб замінити його, є --in-place"
+
+msgid "several logs have the same name: {path}"
+msgstr "кілька логів мають однакову назву: {path}"
+
+msgid "{path} and {other} lead to the same file"
+msgstr "{path} і {other} ведуть до одного файлу"
+
+msgid "{path}: records: {records}, masked values: {values}"
+msgstr "{path}: записів {records}, замасковано значень {values}"
+
+msgid "SHELL"
+msgstr "ОБОЛОНКА"
+
+msgid "The shell to make the script for"
+msgstr "Для якої оболонки створити скрипт"
+
+msgid "plain text, no records of Odoo are found"
+msgstr "довільний текст, записів Odoo не знайдено"
+
+msgid "text log of Odoo 17–19"
+msgstr "текстовий лог Odoo 17–19"
+
+msgid "text log of Odoo 20"
+msgstr "текстовий лог Odoo 20"
+
+msgid "text logs of different versions of Odoo"
+msgstr "текстові логи різних версій Odoo"
+
+msgid "text log of Odoo, the version is unknown: there are no requests"
+msgstr "текстовий лог Odoo, версію не визначено: немає запитів"
+
+msgid "Format:"
+msgstr "Формат:"
+
+msgid "Size:"
+msgstr "Розмір:"
+
+msgid "{size} MiB, records: {count}"
+msgstr "{size} МіБ, записів {count}"
+
+msgid "Period:"
+msgstr "Період:"
+
+msgid "Databases:"
+msgstr "Бази:"
+
+msgid "Processes:"
+msgstr "Процесів:"
+
+msgid "successful {good}, failed {bad}"
+msgstr "успішних {good}, невдалих {bad}"
+
+msgid "Logins:"
+msgstr "Входи:"
+
+msgid "Levels"
+msgstr "Рівні"
+
+msgid "Content"
+msgstr "Вміст"
+
+msgid "Loggers"
+msgstr "Логери"
+
+msgid "Errors"
+msgstr "Помилки"
+
+msgid "Response codes"
+msgstr "Коди відповіді"
+
+msgid ""
+"\n"
+"Most frequent requests"
+msgstr ""
+"\n"
+"Найчастіші звернення"
+
+msgid "count"
+msgstr "кількість"
+
+msgid "mean, s"
+msgstr "середнє, с"
+
+msgid "longest"
+msgstr "найдовше"
+
+msgid ""
+"\n"
+"Slowest requests, s"
+msgstr ""
+"\n"
+"Найповільніші запити, с"
+
+msgid "not given"
+msgstr "не вказано"
+
+msgid "{rest} more"
+msgstr "ще {rest}"
+
+msgid "Logs"
+msgstr "Логи"
+
+msgid "How many lines to show in every table"
+msgstr "Скільки рядків показувати в кожній таблиці"
+
+msgid "Print the result as JSON in English, one object per file"
+msgstr "Вивести результат у JSON англійською, по об'єкту на файл"
+
+msgid "KIND"
+msgstr "ТИП"
+
+msgid "Kind of the value: email, phone, login, name, address, token, session, iban, identity, ip"
+msgstr "Тип значення: email, phone, login, name, address, token, session, iban, identity, ip"
+
+msgid "File with the key used to clean the log"
+msgstr "Файл із ключем, з яким очищено лог"
+
+msgid "unknown kind \"{kind}\"; there are: {known}"
+msgstr "невідомий тип \"{kind}\"; є такі: {known}"
+
+msgid "passwords and cards have no labels: they always become [PASSWORD] and [CARD]"
+msgstr "паролі й картки не мають міток: вони завжди замінюються на [PASSWORD] і [CARD]"
+
+msgid "Type a value; Ctrl+D ends the work."
+msgstr "Введіть значення; Ctrl+D завершує роботу."
+
+msgid "standard input"
+msgstr "стандартний вхід"
+
+msgid "{path}: no records of Odoo are found, and only they can be selected; if this is a log of Odoo, give --format"
+msgstr "{path}: записів Odoo не знайдено, а відбір працює лише з ними; якщо це лог Odoo, вкажіть --format"
+
+msgid "Warning: other users can read the key {path}."
+msgstr "Увага: ключ {path} можуть прочитати інші користувачі."
+
+msgid "Warning: there are more than {count} different secrets. The rest will be hidden only where the name of the field, the place or the look gives them away."
+msgstr "Увага: різних секретів понад {count}. Решту буде сховано лише там, де їх видно за назвою поля, місцем або виглядом."
+
+msgid "[EMAIL:9c1f03ab72de***]: a label as long as the value"
+msgstr "[EMAIL:9c1f03ab72de***]: мітка тієї самої довжини, що й значення"
+
+msgid "A made-up value of the same length"
+msgstr "Підставне значення тієї самої довжини"
+
+msgid "Logs; each will be in the folder under its own name"
+msgstr "Логи; кожен буде в папці під своїм ім'ям"
+
+msgid "FOLDER"
+msgstr "ПАПКА"
+
+msgid "An empty folder; created if it does not exist"
+msgstr "Порожня папка; якщо її немає, буде створено"
+
+msgid "Read the whole log first, to hide everywhere also the secrets named in its old records; the secrets of new records are always hidden everywhere"
+msgstr "Спершу прочитати весь лог, щоб ховати всюди й секрети, названі в його старих записах; секрети нових записів ховаються всюди завжди"
+
+msgid "What to replace values with; padded-label by default"
+msgstr "Чим замінювати значення; типово padded-label"
+
+msgid "Do not go to the background; Ctrl+C ends the work"
+msgstr "Не переходити у фон; Ctrl+C завершує роботу"
+
+msgid "Let everyone on this computer read the masked log; by default only the user who started mount reads it"
+msgstr "Дозволити читати замаскований лог усім користувачам комп'ютера; типово його читає лише той, хто запустив mount"
+
+msgid "To remove it: olc unmount {folder}"
+msgstr "Щоб прибрати: olc unmount {folder}"
+
+msgid "there is no /dev/fuse, and a virtual file is impossible without it; for a container this device is allowed on the host. stream and clean work without it"
+msgstr "немає /dev/fuse, без нього віртуальний файл неможливий; у контейнері цей пристрій дозволяють на хості. Без нього працюють stream і clean"
+
+msgid "Warning: without --two-pass less is hidden than by clean: a secret named only in the records made before mount was started may stay open in other places"
+msgstr "Увага: без --two-pass ховається менше, ніж у clean: секрет, названий лише в записах, зроблених до запуску mount, може лишитися відкритим в інших місцях"
+
+msgid "Ready: {folder}. Ctrl+C ends the work."
+msgstr "Готово: {folder}. Ctrl+C завершує роботу."
+
+msgid "something is already mounted at {folder}; if it is a log, first run olc unmount {folder}"
+msgstr "у {folder} уже щось змонтовано; якщо це лог, спершу olc unmount {folder}"
+
+msgid "the folder {folder} is not empty"
+msgstr "папка {folder} не порожня"
+
+msgid "several logs have the same name: {name}"
+msgstr "кілька логів мають однакову назву: {name}"
+
+msgid "an ordinary user is not allowed to use --allow-other; add the line user_allow_other to /etc/fuse.conf (root can do it) or remove --allow-other"
+msgstr "звичайному користувачеві не дозволено --allow-other; додайте рядок user_allow_other до /etc/fuse.conf (це може зробити root) або приберіть --allow-other"
+
+msgid "No sensitive data found."
+msgstr "Чутливих даних не знайдено."
+
+msgid "Sensitive values found: {total}\n"
+msgstr "Знайдено чутливих значень: {total}\n"
+
+msgid "RULE"
+msgstr "ПРАВИЛО"
+
+msgid "COUNT"
+msgstr "КІЛЬКІСТЬ"
+
+msgid "FIRST PLACE"
+msgstr "ПЕРШЕ МІСЦЕ"
+
+msgid "Read a text from the standard input and explain which rules matched"
+msgstr "Прочитати текст зі стандартного вводу й пояснити, що спрацювало"
+
+msgid "Built-in rules:"
+msgstr "Вбудовані правила:"
+
+msgid " (disabled)"
+msgstr " (вимкнено)"
+
+msgid ""
+"\n"
+"There is no settings file."
+msgstr ""
+"\n"
+"Файлу налаштувань немає."
+
+msgid ""
+"\n"
+"Settings: {path}"
+msgstr ""
+"\n"
+"Налаштування: {path}"
+
+msgid "field"
+msgstr "поле"
+
+msgid "expression"
+msgstr "вираз"
+
+msgid "  time zone: {name}"
+msgstr "  часова зона: {name}"
+
+msgid "  allowed values: {count}"
+msgstr "  дозволених значень: {count}"
+
+msgid "Type a text; Ctrl+D ends the input."
+msgstr "Введіть текст; Ctrl+D завершує введення."
+
+msgid "No rule matched."
+msgstr "Жодне правило не спрацювало."
+
+msgid "{name}: {method}/{rule}, from byte {start}, length {length}"
+msgstr "{name}: {method}/{rule}, з байта {start}, довжина {length}"
+
+msgid "passwords, their hashes, SMTP authorisation, private keys"
+msgstr "паролі, хеші паролів, SMTP-авторизація, приватні ключі"
+
+msgid "card numbers"
+msgstr "номери карток"
+
+msgid "API keys, JWT, OAuth, tokens in links, webhooks, signatures, cookies, random strings"
+msgstr "API-ключі, JWT, OAuth, токени в посиланнях, вебхуки, підписи, cookies, випадкові рядки"
+
+msgid "session identifiers"
+msgstr "ідентифікатори сесій"
+
+msgid "bank accounts"
+msgstr "банківські рахунки"
+
+msgid "documents, tax numbers and birthdays in fields with a known name"
+msgstr "документи, податкові номери й дати народження в полях із відомою назвою"
+
+msgid "email addresses"
+msgstr "адреси email"
+
+msgid "phone numbers"
+msgstr "телефони"
+
+msgid "logins that do not look like an email"
+msgstr "логіни, не схожі на email"
+
+msgid "names in fields with a known name"
+msgstr "імена в полях із відомою назвою"
+
+msgid "postal addresses in fields with a known name"
+msgstr "поштові адреси в полях із відомою назвою"
+
+msgid "IPv4 and IPv6, except 127.x, ::1, 0.0.0.0 and network masks"
+msgstr "IPv4 та IPv6, крім 127.x, ::1, 0.0.0.0 і масок мережі"
+
+msgid "Log; without it or with \"-\" the standard input is read"
+msgstr "Лог; без нього або з \"-\" читається стандартний вхід"
+
+msgid "Wait for new records like tail -F; rotation is followed"
+msgstr "Чекати нових записів, як tail -F; ротація враховується"
+
+msgid "Read the whole file first, to hide secrets also where they stand before the name of a field gives them away"
+msgstr "Спершу прочитати весь файл, щоб сховати секрети й там, де вони стоять раніше, ніж їх видно за назвою поля"
+
+msgid "{path} is an archive, no new records will appear in it; remove --follow"
+msgstr "{path} – архів, у ньому не з'являться нові записи; приберіть --follow"
+
+msgid "--two-pass needs a regular file: the standard input cannot be read twice"
+msgstr "--two-pass потребує звичайного файлу: стандартний вхід не можна прочитати двічі"
+
+msgid "The folder given to mount"
+msgstr "Папка, яку вказано в mount"
+
+msgid "fusermount3 is not found; install the package fuse3"
+msgstr "не знайдено fusermount3; встановіть пакет fuse3"
+
+msgid "{folder} has no log mounted by olc mount"
+msgstr "у {folder} немає лога, змонтованого командою olc mount"
+
+msgid "{folder} is still in use: close the programs that read the log and try again"
+msgstr "{folder} ще використовується: закрийте програми, які читають лог, і повторіть"
+
+msgid "cannot unmount {folder}: {reason}"
+msgstr "не вдалося відмонтувати {folder}: {reason}"
+
+msgid "the kind \"{kind}\" must begin with a small Latin letter and have only small Latin letters, digits and underscores"
+msgstr "тип \"{kind}\" має починатися з малої латинської літери й далі містити лише малі латинські літери, цифри та підкреслення"
+
+msgid "unknown kind \"{name}\" in disable"
+msgstr "невідомий тип \"{name}\" у disable"
+
+msgid "the list of known values is too big"
+msgstr "завеликий список відомих значень"
+
+msgid "Settings: {path} of the current folder."
+msgstr "Налаштування: {path} з поточної папки."
+
+msgid "{path}: the list of values must be a text in UTF-8"
+msgstr "{path}: список значень має бути текстом у UTF-8"
+
+msgid "the expression \"{pattern}\" matches an empty string"
+msgstr "вираз \"{pattern}\" збігається з порожнім рядком"
+
+msgid "the rule \"{kind}\" must have either field or pattern"
+msgstr "правило \"{kind}\" має містити або field, або pattern"
+
+msgid "cannot read {path}: {source}"
+msgstr "не вдалося прочитати {path}: {source}"
+
+msgid "cannot create {path}: {source}"
+msgstr "не вдалося створити {path}: {source}"
+
+msgid "cannot find {path}: {source}"
+msgstr "не вдалося знайти {path}: {source}"
+
+msgid "cannot examine {path}: {source}"
+msgstr "не вдалося перевірити {path}: {source}"
+
+msgid "cannot keep the owner of {path}: {source}"
+msgstr "не вдалося зберегти власника файлу {path}: {source}"
+
+msgid "cannot keep the permissions of {path}: {source}"
+msgstr "не вдалося зберегти права {path}: {source}"
+
+msgid "cannot write {path}: {source}"
+msgstr "не вдалося записати {path}: {source}"
+
+msgid "cannot compress {path}: {source}"
+msgstr "не вдалося стиснути {path}: {source}"
+
+msgid "cannot open {path}: {source}"
+msgstr "не вдалося відкрити {path}: {source}"
+
+msgid "cannot run {path}: {source}"
+msgstr "не вдалося запустити {path}: {source}"
+
+msgid "cannot make a key from {path}: {source}"
+msgstr "не вдалося створити ключ із {path}: {source}"
+
+msgid "cannot read the key {path}: {source}"
+msgstr "не вдалося прочитати ключ {path}: {source}"
+
+msgid "cannot create the key {path}: {source}"
+msgstr "не вдалося створити ключ {path}: {source}"
+
+msgid "cannot mount {path}: {source}"
+msgstr "не вдалося змонтувати {path}: {source}"
+
+msgid "cannot watch the signals of {path}: {source}"
+msgstr "не вдалося стежити за сигналами {path}: {source}"
+
+msgid "cannot print the result: {source}"
+msgstr "не вдалося вивести результат: {source}"
+
+msgid "Arguments"
+msgstr "Аргументи"
+
+msgid "Result"
+msgstr "Результат"
+
+msgid "Masking"
+msgstr "Маскування"
+
+msgid "Rules"
+msgstr "Правила"
+
+msgid "Reading"
+msgstr "Читання"
+
+msgid "General"
+msgstr "Загальні"
+
+msgid "Examples:"
+msgstr "Приклади:"
+
+msgid "see which secrets the log has"
+msgstr "побачити, які секрети є в лозі"
+
+msgid "create a masked file"
+msgstr "створити замаскований файл"
+
+msgid "check it before giving it to somebody"
+msgstr "перевірити його перед передачею"
+
+msgid "the period, databases, errors and most frequent requests"
+msgstr "період, бази, помилки, найчастіші запити"
+
+msgid "only errors, 5 lines in every table"
+msgstr "лише помилки, по 5 рядків у таблиці"
+
+msgid "how many secrets of every kind there are and where the first one is"
+msgstr "скільки яких секретів і де перший"
+
+msgid "every finding as a separate JSON object"
+msgstr "кожна знахідка окремим об'єктом JSON"
+
+msgid "several logs into an existing folder, with the same labels"
+msgstr "кілька логів у наявну папку, з однаковими мітками"
+
+msgid "only the records of one day in the time of Kyiv"
+msgstr "лише записи за один день за київським часом"
+
+msgid "keep the key, to find the label of a person with label later"
+msgstr "зберегти ключ, щоб потім знайти мітку людини через label"
+
+msgid "print the masked log"
+msgstr "вивести лог замаскованим"
+
+msgid "follow a live log, beginning with the last 5 minutes"
+msgstr "стежити за живим логом, починаючи з останніх 5 хвилин"
+
+msgid "mask the output of another program and keep only the errors"
+msgstr "маскувати вивід іншої програми й лишити тільки помилки"
+
+msgid "the masked log will appear as ./view/odoo.log"
+msgstr "замаскований лог з'явиться як ./view/odoo.log"
+
+msgid "remove it when it is not needed any more"
+msgstr "прибрати папку, коли вона вже не потрібна"
+
+msgid "remove the masked log from the folder ./view"
+msgstr "прибрати замаскований лог із папки ./view"
+
+msgid "look for secrets in the cleaned file"
+msgstr "пошукати секрети в очищеному файлі"
+
+msgid "more thorough: whether all values found in the original are gone"
+msgstr "ретельніше: чи зникли всі значення, знайдені в оригіналі"
+
+msgid "type an address and get its label"
+msgstr "ввести адресу з клавіатури й отримати її мітку"
+
+msgid "the same for the output of another program"
+msgstr "те саме для виводу іншої програми"
+
+msgid "show the built-in rules and your own"
+msgstr "показати вбудовані та власні правила"
+
+msgid "check what will be hidden and why"
+msgstr "перевірити, що сховається і чому"
+
+msgid "turn on in bash (the folder must exist)"
+msgstr "увімкнути в bash (папка має існувати)"
+
+msgid "turn on in zsh if ~/.zfunc is in fpath"
+msgstr "увімкнути в zsh, якщо ~/.zfunc є у fpath"
+
+msgid "turn on in fish"
+msgstr "увімкнути у fish"
+
+msgid "The original does not change."
+msgstr "Оригінал не змінюється."
+
+msgid "Exit code: 0 is success, 2 is an error."
+msgstr "Код завершення: 0 – успішно, 2 – помилка."
+
+msgid "Exit code: 0 means no secrets, 1 means secrets are found, 2 is an error."
+msgstr "Код завершення: 0 – секретів немає, 1 – знайдено секрети, 2 – помилка."
+
+msgid "To give a log to others, use clean. To read it yourself, use stream for a live log and mount for a very big one."
+msgstr "Щоб передати лог іншим, беріть clean. Щоб дивитися самому: stream для живого лога, mount для дуже великого."
+
+msgid "More about a command: olc clean --help"
+msgstr "Докладніше про команду: olc clean --help"
+
+msgid "The secrets in the report are masked. The original does not change."
+msgstr "Секрети у звіті замасковано. Оригінал не змінюється."
+
+msgid "The secrets themselves are not shown. The original does not change."
+msgstr "Самі секрети не показуються. Оригінал не змінюється."
+
+msgid "The original does not change unless you add --in-place: then it is replaced."
+msgstr "Оригінал не змінюється, якщо не додати --in-place: тоді його буде замінено."
+
+msgid "Do not give the settings, the key or the list of values together with the log."
+msgstr "Файл налаштувань, ключ і список значень не передавайте разом із логом."
+
+msgid "A secret is hidden everywhere only after it is first recognised. --two-pass hides the earlier places too, and for others clean is better."
+msgstr "Секрет ховається всюди лише після того, як його вперше впізнано. Попередні згадки ховає --two-pass, а для передачі іншим краще clean."
+
+msgid "The secrets of new records are hidden everywhere. Without --two-pass a secret named only in the records made before mount was started may stay open in other places."
+msgstr "Секрети з нових записів ховаються всюди. Без --two-pass секрет, названий лише в записах, зроблених до запуску mount, може лишитися відкритим в інших місцях."
+
+msgid "A label is as long as the value: [TOKEN:9c1f03ab72de***], a shorter one is [P~89fb4e] or only asterisks. --mode same-length gives similar made-up values instead."
+msgstr "Мітка має довжину значення: [TOKEN:9c1f03ab72de***], коротша – [P~89fb4e] або лише зірочки. Правдоподібні значення замість міток дає --mode same-length."
+
+msgid "It needs /dev/fuse and the package fuse3. The original does not change."
+msgstr "Потрібні /dev/fuse і пакет fuse3. Оригінал не змінюється."
+
+msgid "First close the programs that read this log. The original does not change."
+msgstr "Спершу закрийте програми, які читають цей лог. Оригінал не змінюється."
+
+msgid "Check a file of the mode same-length only with --against: made-up values look like real ones."
+msgstr "Файл у режимі same-length перевіряйте лише з --against: вигадані значення схожі на справжні."
+
+msgid "The rules are the same as in clean, so look through the file yourself too."
+msgstr "Правила ті самі, що й у clean, тому перегляньте файл і очима."
+
+msgid "It needs the key with which the log was cleaned: clean --key-file key."
+msgstr "Потрібен той самий ключ, з яким лог очищено: clean --key-file key."
+
+msgid "Your own rules are described in olc.toml. Put the options before test."
+msgstr "Власні правила описують в olc.toml. Параметри ставте перед test."
+
+msgid "Then open a new terminal. Repeat the command after an update of the program."
+msgstr "Після цього відкрийте новий термінал. Після оновлення програми повторіть команду."
+
+msgid "mail"
+msgstr "пошта"
+
+msgid "payments"
+msgstr "платежі"
+
+msgid "webhooks"
+msgstr "вебхуки"
+
+msgid "logins"
+msgstr "входи"
+
+msgid "Selection of records"
+msgstr "Відбір записів"
+
+msgid "TIME"
+msgstr "ЧАС"
+
+msgid "From this time: \"2026-12-22 16:05\", \"16:05\" today, or 15m, 2h, 3d ago; in UTC without --tz"
+msgstr "Від цього часу: \"2026-12-22 16:05\", \"16:05\" сьогодні або 15m, 2h, 3d тому; без --tz – в UTC"
+
+msgid "Until this time inclusive; \"2026-12-22\" means until the end of the day"
+msgstr "До цього часу включно; \"2026-12-22\" – до кінця дня"
+
+msgid "ZONE"
+msgstr "ЗОНА"
+
+msgid "Time zone for --since and --until, such as Europe/Kyiv; by default UTC or tz from olc.toml"
+msgstr "Часова зона для --since і --until, наприклад Europe/Kyiv; типово UTC або tz з olc.toml"
+
+msgid "LEVEL"
+msgstr "РІВЕНЬ"
+
+msgid "This level and more serious ones"
+msgstr "Цей рівень і серйозніші"
+
+msgid "DATABASE"
+msgstr "БАЗА"
+
+msgid "Only these databases, separated by commas"
+msgstr "Лише ці бази, через кому"
+
+msgid "LOGGER"
+msgstr "ЛОГЕР"
+
+msgid "Only these loggers and their parts, separated by commas: odoo.addons.sale"
+msgstr "Лише ці логери та їхні частини, через кому: odoo.addons.sale"
+
+msgid "Only these processes, separated by commas"
+msgstr "Лише ці процеси, через кому"
+
+msgid "EXPRESSION"
+msgstr "ВИРАЗ"
+
+msgid "Only records whose masked text matches this regular expression"
+msgstr "Лише записи, у замаскованому тексті яких є збіг із цим регулярним виразом"
+
+msgid "TOPIC"
+msgstr "ТЕМА"
+
+msgid "Only records about this, separated by commas"
+msgstr "Лише записи про це, через кому"
+
+msgid "HTTP requests"
+msgstr "HTTP-запити"
+
+msgid "SQL"
+msgstr "SQL"
+
+msgid "Calls of methods"
+msgstr "Виклики методів"
+
+msgid "Mail"
+msgstr "Пошта"
+
+msgid "Payments"
+msgstr "Платежі"
+
+msgid "--tz explains the time in --since and --until, but they are not given"
+msgstr "--tz пояснює час у --since і --until, а їх не вказано"
+
+msgid "unclear time \"{text}\"; examples: \"2026-12-22 16:05\", 16:05, 15m, 2h, 3d"
+msgstr "незрозумілий час \"{text}\"; приклади: \"2026-12-22 16:05\", 16:05, 15m, 2h, 3d"
+
+msgid "from {since}"
+msgstr "від {since}"
+
+msgid "until {until}"
+msgstr "до {until}"
+
+msgid "output of docker compose"
+msgstr "вивід docker compose"
+
+msgid "output of Docker with time"
+msgstr "вивід Docker із часом"
+
+msgid "output of journald"
+msgstr "вивід journald"
+
+msgid "Docker json-file"
+msgstr "файл Docker json-file"
+
+msgid "unknown time zone \"{name}\"; examples: Europe/Kyiv, Europe/Warsaw, UTC"
+msgstr "невідома часова зона \"{name}\"; приклади: Europe/Kyiv, Europe/Warsaw, UTC"
+
+msgid "[EMAIL:9c1f03ab72de]: equal values have equal labels"
+msgstr "[EMAIL:9c1f03ab72de]: однакові значення мають однакову мітку"
+
+msgid "[EMAIL]: only the kind of the value is seen"
+msgstr "[EMAIL]: видно лише тип значення"
+
+msgid "the file {path} does not look like a key: 64 hexadecimal digits are expected"
+msgstr "файл {path} не схожий на ключ: очікується 64 шістнадцяткові символи"
+
+msgid "unusable key"
+msgstr "непридатний ключ"
+
+msgid "Error: {error}"
+msgstr "Помилка: {error}"
+
+msgid "{path} is an archive, it cannot be read from any place; for archives there are stream and clean"
+msgstr "{path} – архів, його не можна читати з довільного місця; для архівів є stream і clean"
+
+msgid "{path}: cannot find the beginning of a record"
+msgstr "{path}: не вдалося знайти початок запису"
+
+msgid "this is an archive {name}; unpack it first"
+msgstr "це архів {name}; спершу розпакуйте його"
+
+msgid "this is not a text in UTF-8: a binary file, an unknown archive or a text in UTF-16"
+msgstr "це не текст у UTF-8: двійковий файл, невідомий архів або текст у UTF-16"
+
+msgid "Warning: {path} was truncated, and there is no copy next to it. The records made just before that may be lost."
+msgstr "Увага: {path} обрізано, а його копії поруч немає. Записи, зроблені просто перед цим, могли загубитися."
+
+msgid "Warning: {path} is already compressed, its records will not be here. Clean it separately: olc clean {path} -o <file>"
+msgstr "Увага: {path} уже стиснено, його записів тут не буде. Очистьте його окремо: olc clean {path} -o <файл>"
+
+msgid "{path} is not a regular file"
+msgstr "{path} – не звичайний файл"
+
+msgid "{path} changed during the work, it is not replaced; rotate the log first"
+msgstr "{path} змінився під час обробки, його не замінено; спершу виконайте ротацію лога"
+
+msgid "{path}: a line is too long, the log is not processed"
+msgstr "{path}: рядок довший за допустимий, лог не оброблено"
+
+msgid ""
+"Error: {mistake}\n"
+"\n"
+"Example: {example}\n"
+"More: {more} --help\n"
+msgstr ""
+"Помилка: {mistake}\n"
+"\n"
+"Приклад: {example}\n"
+"Докладніше: {more} --help\n"
+
+msgid "the option {option} goes after the command: olc {name} {option}"
+msgstr "параметр {option} пишеться після команди: olc {name} {option}"
+
+msgid "unknown option {argument}"
+msgstr "невідомий параметр {argument}"
+
+msgid "unknown command {name}"
+msgstr "невідома команда {name}"
+
+msgid "no command is given"
+msgstr "не вказано команду"
+
+msgid "{argument} is not given"
+msgstr "не вказано {argument}"
+
+msgid "{argument} takes no value"
+msgstr "{argument} не приймає значення"
+
+msgid "an argument must be a text in UTF-8"
+msgstr "аргумент має бути текстом у UTF-8"
+
+msgid "unusable arguments"
+msgstr "непридатні аргументи"
+
+msgid "{argument} needs a value"
+msgstr "для {argument} потрібне значення"
+
+msgid "unusable value \"{value}\" for {argument}"
+msgstr "непридатне значення \"{value}\" для {argument}"
+
+msgid "{argument} is given twice"
+msgstr "{argument} вказано двічі"
+
+msgid "{argument} cannot be used with {other}"
+msgstr "{argument} не поєднується з {other}"
+
+msgid "possible: {values}"
+msgstr "можливі: {values}"
+
+msgid "the number is too big"
+msgstr "число завелике"
+
+msgid "a whole number is needed"
+msgstr "потрібне ціле число"
+
+msgid "perhaps {alike}"
+msgstr "можливо, {alike}"
+
+msgid "{shown} is not a regular file; for a pipe or a device there is stream"
+msgstr "{shown} – не звичайний файл; для каналу чи пристрою є stream"
+
+msgid "{shown} already exists; to overwrite it, add --force"
+msgstr "{shown} уже існує; щоб перезаписати, додайте --force"
+
+msgid "English"
+msgstr "Українська"
+
+msgid "Usage:"
+msgstr "Використання:"
+
+msgid "[OPTIONS]"
+msgstr "[ПАРАМЕТРИ]"
+
+msgid "Possible values:"
+msgstr "Можливі значення:"
+
+msgid "[possible values: "
+msgstr "[можливі значення: "
+
+msgid "[default: "
+msgstr "[типово: "
+
+msgid "Language of the program: {languages}; by default en or the variable OLC_LANG"
+msgstr "Мова програми: {languages}; типово en або змінна OLC_LANG"
+
+msgid "{kind} in {place} ({function})"
+msgstr "{kind} у {place} ({function})"

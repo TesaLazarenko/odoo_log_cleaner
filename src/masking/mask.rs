@@ -11,7 +11,7 @@ use sha2::Sha256;
 
 use crate::bytes::{Bytes, hex_pair};
 use crate::error::{Action, Error, Result};
-use crate::language::{pick, tr};
+use crate::language::tr;
 use crate::masking::kind::{Kind, KindNames};
 use crate::masking::padded::{CUT_CODE, FEWEST_DIGITS, Label, WHOLE_CODE, asterisks};
 use crate::masking::view::percent_code;
@@ -24,26 +24,14 @@ pub(crate) const LOGGED_SESSION_LENGTH: usize = 8;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Mode {
-    #[value(help = pick(
-        "[EMAIL:9c1f03ab72de]: однакові значення мають однакову мітку",
-        "[EMAIL:9c1f03ab72de]: equal values have equal labels"
-    ))]
+    #[value(help = tr!("[EMAIL:9c1f03ab72de]: equal values have equal labels"))]
     #[default]
     Label,
-    #[value(help = pick(
-        "[EMAIL]: видно лише тип значення",
-        "[EMAIL]: only the kind of the value is seen"
-    ))]
+    #[value(help = tr!("[EMAIL]: only the kind of the value is seen"))]
     Redact,
-    #[value(help = pick(
-        "[EMAIL:9c1f03ab72de***]: мітка тієї самої довжини, що й значення",
-        "[EMAIL:9c1f03ab72de***]: a label as long as the value"
-    ))]
+    #[value(help = tr!("[EMAIL:9c1f03ab72de***]: a label as long as the value"))]
     PaddedLabel,
-    #[value(help = pick(
-        "Підставне значення тієї самої довжини",
-        "A made-up value of the same length"
-    ))]
+    #[value(help = tr!("A made-up value of the same length"))]
     SameLength,
 }
 
@@ -122,8 +110,8 @@ impl Key {
     fn damaged(path: &Path) -> Error {
         let path = path.display();
         Error::Invalid(tr!(
-            "файл {path} не схожий на ключ: очікується 64 шістнадцяткові символи",
-            "the file {path} does not look like a key: 64 hexadecimal digits are expected"
+            "the file {path} does not look like a key: 64 hexadecimal digits are expected",
+            path
         ))
     }
 }
@@ -156,7 +144,7 @@ pub(crate) struct Masker {
 impl Masker {
     pub(crate) fn new(mode: Mode, key: &Key, names: KindNames) -> Result<Self> {
         let state = Hmac::new_from_slice(&key.0)
-            .map_err(|_| Error::Invalid(pick("непридатний ключ", "unusable key").to_owned()))?;
+            .map_err(|_| Error::Invalid(tr!("unusable key").to_owned()))?;
         Ok(Self { mode, state, names })
     }
 

@@ -227,11 +227,9 @@ impl Follower {
         eprintln!(
             "{}",
             tr!(
-                "Увага: {} обрізано, а його копії поруч немає. Записи, зроблені просто перед \
-                цим, могли загубитися.",
-                "Warning: {} was truncated, and there is no copy next to it. The records made \
+                "Warning: {path} was truncated, and there is no copy next to it. The records made \
                 just before that may be lost.",
-                self.path.display()
+                path = self.path.display()
             )
         );
         Ok(Some(self.pass_to(same)))

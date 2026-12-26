@@ -6,7 +6,7 @@ use memchr::memmem;
 use serde_json::Value;
 
 use crate::bytes::Bytes;
-use crate::language::Language;
+use crate::language::{Language, tr};
 use crate::log::access::Request;
 use crate::log::json;
 use crate::log::record::{Format, Header, Layout};
@@ -133,12 +133,12 @@ impl Topic {
             Self::Http => "HTTP",
             Self::Sql => "SQL",
             Self::Rpc => "RPC",
-            Self::Mail => language.pick("пошта", "mail"),
-            Self::Payment => language.pick("платежі", "payments"),
+            Self::Mail => tr!(for language, "mail"),
+            Self::Payment => tr!(for language, "payments"),
             Self::Oauth => "OAuth",
-            Self::Webhook => language.pick("вебхуки", "webhooks"),
+            Self::Webhook => tr!(for language, "webhooks"),
             Self::Cron => "cron",
-            Self::Login => language.pick("входи", "logins"),
+            Self::Login => tr!(for language, "logins"),
             Self::Traceback => "traceback",
         }
     }

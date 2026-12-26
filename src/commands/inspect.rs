@@ -13,7 +13,7 @@ use super::{for_blocks, learn, open};
 use crate::cli::{ReadOptions, RuleOptions};
 use crate::error::Result;
 use crate::help;
-use crate::language::{Language, pick};
+use crate::language::{Language, tr};
 use crate::log::filter::{Filter, FilterOptions};
 use crate::masking::engine::{Block, Engine};
 use crate::masking::mask::{Key, Mode};
@@ -24,10 +24,10 @@ use stats::Stats;
 pub(crate) struct Options {
     #[arg(
         required = true,
-        value_name = pick("ЛОГ", "LOG"),
+        value_name = tr!("LOG"),
         value_hint = ValueHint::FilePath,
         help_heading = help::arguments(),
-        help = pick("Логи", "Logs")
+        help = tr!("Logs")
     )]
     files: Vec<PathBuf>,
     #[arg(
@@ -35,19 +35,13 @@ pub(crate) struct Options {
         value_name = "N",
         default_value_t = 10,
         help_heading = help::result(),
-        help = pick(
-            "Скільки рядків показувати в кожній таблиці",
-            "How many lines to show in every table"
-        )
+        help = tr!("How many lines to show in every table")
     )]
     top: usize,
     #[arg(
         long,
         help_heading = help::result(),
-        help = pick(
-            "Вивести результат у JSON англійською, по об'єкту на файл",
-            "Print the result as JSON in English, one object per file"
-        )
+        help = tr!("Print the result as JSON in English, one object per file")
     )]
     json: bool,
     #[command(flatten)]
@@ -66,7 +60,7 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
     engine.set_filter(filter);
     learn(&mut engine, &sources, options.read.threads())?;
     let language = if options.json {
-        Language::En
+        Language::ENGLISH
     } else {
         Language::current()
     };

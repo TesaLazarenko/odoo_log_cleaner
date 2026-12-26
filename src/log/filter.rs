@@ -5,100 +5,74 @@ use jiff::tz::TimeZone;
 use regex::bytes::Regex;
 
 use crate::error::{Error, Result};
-use crate::language::{pick, tr};
+use crate::language::tr;
 use crate::log::entry::{Entry, Topic};
 use crate::log::time::{self, Rounding};
 
 #[derive(Debug, Default, Args)]
-#[command(next_help_heading = pick("Відбір записів", "Selection of records"))]
+#[command(next_help_heading = tr!("Selection of records"))]
 pub(crate) struct FilterOptions {
     #[arg(
         long,
-        value_name = pick("ЧАС", "TIME"),
-        help = pick(
-            "Від цього часу: \"2026-12-22 16:05\", \"16:05\" сьогодні або 15m, 2h, 3d тому; без \
-            --tz – в UTC",
-            "From this time: \"2026-12-22 16:05\", \"16:05\" today, or 15m, 2h, 3d ago; in UTC \
-            without --tz"
-        )
+        value_name = tr!("TIME"),
+        help = tr!("From this time: \"2026-12-22 16:05\", \"16:05\" today, or 15m, 2h, 3d ago; in UTC \
+            without --tz")
     )]
     since: Option<String>,
     #[arg(
         long,
-        value_name = pick("ЧАС", "TIME"),
-        help = pick(
-            "До цього часу включно; \"2026-12-22\" – до кінця дня",
-            "Until this time inclusive; \"2026-12-22\" means until the end of the day"
-        )
+        value_name = tr!("TIME"),
+        help = tr!("Until this time inclusive; \"2026-12-22\" means until the end of the day")
     )]
     until: Option<String>,
     #[arg(
         long,
-        value_name = pick("ЗОНА", "ZONE"),
-        help = pick(
-            "Часова зона для --since і --until, наприклад Europe/Kyiv; типово UTC або tz з \
-            olc.toml",
-            "Time zone for --since and --until, such as Europe/Kyiv; by default UTC or tz from \
-            olc.toml"
-        )
+        value_name = tr!("ZONE"),
+        help = tr!("Time zone for --since and --until, such as Europe/Kyiv; by default UTC or tz from \
+            olc.toml")
     )]
     tz: Option<String>,
     #[arg(
         long,
         value_enum,
-        value_name = pick("РІВЕНЬ", "LEVEL"),
+        value_name = tr!("LEVEL"),
         ignore_case = true,
-        help = pick("Цей рівень і серйозніші", "This level and more serious ones")
+        help = tr!("This level and more serious ones")
     )]
     level: Option<Level>,
     #[arg(
         long,
-        value_name = pick("БАЗА", "DATABASE"),
+        value_name = tr!("DATABASE"),
         value_delimiter = ',',
-        help = pick(
-            "Лише ці бази, через кому",
-            "Only these databases, separated by commas"
-        )
+        help = tr!("Only these databases, separated by commas")
     )]
     db: Vec<String>,
     #[arg(
         long,
-        value_name = pick("ЛОГЕР", "LOGGER"),
+        value_name = tr!("LOGGER"),
         value_delimiter = ',',
-        help = pick(
-            "Лише ці логери та їхні частини, через кому: odoo.addons.sale",
-            "Only these loggers and their parts, separated by commas: odoo.addons.sale"
-        )
+        help = tr!("Only these loggers and their parts, separated by commas: odoo.addons.sale")
     )]
     logger: Vec<String>,
     #[arg(
         long,
         value_name = "PID",
         value_delimiter = ',',
-        help = pick(
-            "Лише ці процеси, через кому",
-            "Only these processes, separated by commas"
-        )
+        help = tr!("Only these processes, separated by commas")
     )]
     pid: Vec<String>,
     #[arg(
         long,
-        value_name = pick("ВИРАЗ", "EXPRESSION"),
-        help = pick(
-            "Лише записи, у замаскованому тексті яких є збіг із цим регулярним виразом",
-            "Only records whose masked text matches this regular expression"
-        )
+        value_name = tr!("EXPRESSION"),
+        help = tr!("Only records whose masked text matches this regular expression")
     )]
     grep: Option<String>,
     #[arg(
         long,
         value_enum,
-        value_name = pick("ТЕМА", "TOPIC"),
+        value_name = tr!("TOPIC"),
         value_delimiter = ',',
-        help = pick(
-            "Лише записи про це, через кому",
-            "Only records about this, separated by commas"
-        )
+        help = tr!("Only records about this, separated by commas")
     )]
     only: Vec<TopicName>,
 }
@@ -114,15 +88,15 @@ enum Level {
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum TopicName {
-    #[value(help = pick("HTTP-запити", "HTTP requests"))]
+    #[value(help = tr!("HTTP requests"))]
     Http,
-    #[value(help = pick("SQL", "SQL"))]
+    #[value(help = tr!("SQL"))]
     Sql,
-    #[value(help = pick("Виклики методів", "Calls of methods"))]
+    #[value(help = tr!("Calls of methods"))]
     Rpc,
-    #[value(help = pick("Пошта", "Mail"))]
+    #[value(help = tr!("Mail"))]
     Mail,
-    #[value(help = pick("Платежі", "Payments"))]
+    #[value(help = tr!("Payments"))]
     Payment,
 }
 
@@ -153,10 +127,7 @@ pub(crate) struct Filter {
 impl Filter {
     pub(crate) fn new(options: &FilterOptions, zone: Option<&TimeZone>) -> Result<Self> {
         if options.tz.is_some() && options.since.is_none() && options.until.is_none() {
-            let text = pick(
-                "--tz пояснює час у --since і --until, а їх не вказано",
-                "--tz explains the time in --since and --until, but they are not given",
-            );
+            let text = tr!("--tz explains the time in --since and --until, but they are not given");
             return Err(Error::Invalid(text.to_owned()));
         }
         let zone = match &options.tz {
@@ -171,10 +142,9 @@ impl Filter {
             let found = time::moment(text, now, &zone, rounding);
             found.map(Some).ok_or_else(|| {
                 Error::Invalid(tr!(
-                    "незрозумілий час \"{text}\"; приклади: \"2026-12-22 16:05\", 16:05, \
-                        15m, 2h, 3d",
                     "unclear time \"{text}\"; examples: \"2026-12-22 16:05\", 16:05, 15m, \
-                        2h, 3d"
+                        2h, 3d",
+                    text
                 ))
             })
         };
@@ -194,8 +164,8 @@ impl Filter {
     pub(crate) fn period(&self) -> Option<String> {
         match (&self.since, &self.until) {
             (None, None) => None,
-            (Some(since), None) => Some(tr!("від {since}", "from {since}")),
-            (None, Some(until)) => Some(tr!("до {until}", "until {until}")),
+            (Some(since), None) => Some(tr!("from {since}", since)),
+            (None, Some(until)) => Some(tr!("until {until}", until)),
             (Some(since), Some(until)) => Some(format!("{since} – {until}")),
         }
     }

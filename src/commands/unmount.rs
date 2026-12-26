@@ -12,38 +12,31 @@ use clap::{Args, ValueHint};
 use crate::bytes::Bytes;
 use crate::error::{Action, Error, Result};
 use crate::help;
-use crate::language::{pick, tr};
+use crate::language::tr;
 
 pub(super) const SUBTYPE: &str = "olc";
 
 #[derive(Debug, Args)]
 pub(crate) struct Options {
     #[arg(
-        value_name = pick("ПАПКА", "FOLDER"),
+        value_name = tr!("FOLDER"),
         value_hint = ValueHint::DirPath,
         help_heading = help::arguments(),
-        help = pick("Папка, яку вказано в mount", "The folder given to mount")
+        help = tr!("The folder given to mount")
     )]
     folder: PathBuf,
 }
 
 pub(super) fn no_helper() -> Error {
-    Error::Invalid(
-        pick(
-            "не знайдено fusermount3; встановіть пакет fuse3",
-            "fusermount3 is not found; install the package fuse3",
-        )
-        .to_owned(),
-    )
+    Error::Invalid(tr!("fusermount3 is not found; install the package fuse3").to_owned())
 }
 
 pub(crate) fn run(options: &Options) -> Result<()> {
     let folder = real_path(&options.folder);
     if mounted_type(&folder)? != Some(format!("fuse.{SUBTYPE}")) {
         return Err(Error::Invalid(tr!(
-            "у {} немає лога, змонтованого командою olc mount",
-            "{} has no log mounted by olc mount",
-            options.folder.display()
+            "{folder} has no log mounted by olc mount",
+            folder = options.folder.display()
         )));
     }
     unmount_with_helper(&folder, &options.folder)
@@ -71,14 +64,14 @@ fn refusal(folder: &Path, message: &[u8]) -> Error {
     let (folder, message) = (folder.display(), String::from_utf8_lossy(message));
     Error::Invalid(if message.contains("resource busy") {
         tr!(
-            "{folder} ще використовується: закрийте програми, які читають лог, і повторіть",
-            "{folder} is still in use: close the programs that read the log and try again"
+            "{folder} is still in use: close the programs that read the log and try again",
+            folder
         )
     } else {
         tr!(
-            "не вдалося відмонтувати {folder}: {}",
-            "cannot unmount {folder}: {}",
-            message.trim()
+            "cannot unmount {folder}: {reason}",
+            folder,
+            reason = message.trim()
         )
     })
 }

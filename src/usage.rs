@@ -9,7 +9,7 @@ use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Command, Error};
 
 use crate::help;
-use crate::language::{Language, pick, tr};
+use crate::language::{Language, mark, tr};
 
 /// Shows what the parser has to say instead of running a command.
 pub(crate) fn answer(error: &Error, arguments: &[OsString], program: &Command) -> ExitCode {
@@ -35,8 +35,10 @@ pub(crate) fn answer(error: &Error, arguments: &[OsString], program: &Command) -
     let example = help::first_example(name).unwrap_or_default();
     let more = command.map_or_else(|| name.to_owned(), |_| format!("olc {name}"));
     complain(&tr!(
-        "Помилка: {mistake}\n\nПриклад: {example}\nДокладніше: {more} --help\n",
-        "Error: {mistake}\n\nExample: {example}\nMore: {more} --help\n"
+        "Error: {mistake}\n\nExample: {example}\nMore: {more} --help\n",
+        mistake,
+        example,
+        more
     ));
     ExitCode::from(2)
 }
@@ -65,8 +67,9 @@ fn misplaced(error: &Error, arguments: &[OsString], command: &Command) -> Option
     });
     (is_before && is_known).then(|| {
         tr!(
-            "параметр {option} пишеться після команди: olc {name} {option}",
-            "the option {option} goes after the command: olc {name} {option}"
+            "the option {option} goes after the command: olc {name} {option}",
+            option,
+            name
         )
     })
 }
@@ -79,12 +82,12 @@ fn has_colours(is_terminal: bool, terminal: Option<&OsStr>, refusal: Option<&OsS
 
 /// Translates the words that the parser itself adds to the help.
 fn translated(error: &Error, is_terminal: bool) -> String {
-    const WORDS: [(&str, &str); 5] = [
-        ("Usage:", "Використання:"),
-        ("[OPTIONS]", "[ПАРАМЕТРИ]"),
-        ("Possible values:", "Можливі значення:"),
-        ("[possible values: ", "[можливі значення: "),
-        ("[default: ", "[типово: "),
+    const WORDS: [&str; 5] = [
+        mark!("Usage:"),
+        mark!("[OPTIONS]"),
+        mark!("Possible values:"),
+        mark!("[possible values: "),
+        mark!("[default: "),
     ];
     let text = error.render();
     let (terminal, refusal) = (env::var_os("TERM"), env::var_os("NO_COLOR"));
@@ -93,12 +96,10 @@ fn translated(error: &Error, is_terminal: bool) -> String {
     } else {
         text.to_string()
     };
-    match Language::current() {
-        Language::Uk => WORDS
-            .iter()
-            .fold(text, |text, (english, own)| text.replace(english, own)),
-        Language::En => text,
-    }
+    let language = Language::current();
+    WORDS
+        .iter()
+        .fold(text, |text, word| text.replace(word, language.text(word)))
 }
 
 fn mistake(error: &Error) -> String {
@@ -106,32 +107,23 @@ fn mistake(error: &Error) -> String {
     let argument = found(ContextKind::InvalidArg);
     let text = match error.kind() {
         ErrorKind::UnknownArgument => {
-            tr!("невідомий параметр {argument}", "unknown option {argument}")
+            tr!("unknown option {argument}", argument)
         }
         ErrorKind::InvalidSubcommand => {
             let name = found(ContextKind::InvalidSubcommand);
-            tr!("невідома команда {name}", "unknown command {name}")
+            tr!("unknown command {name}", name)
         }
-        ErrorKind::MissingSubcommand => {
-            pick("не вказано команду", "no command is given").to_owned()
-        }
+        ErrorKind::MissingSubcommand => tr!("no command is given").to_owned(),
         ErrorKind::InvalidValue | ErrorKind::ValueValidation => {
             wrong_value(&argument, &found(ContextKind::InvalidValue))
         }
         ErrorKind::MissingRequiredArgument => {
-            tr!("не вказано {argument}", "{argument} is not given")
+            tr!("{argument} is not given", argument)
         }
         ErrorKind::ArgumentConflict => conflict(&argument, &found(ContextKind::PriorArg)),
-        ErrorKind::TooManyValues => tr!(
-            "{argument} не приймає значення",
-            "{argument} takes no value"
-        ),
-        ErrorKind::InvalidUtf8 => pick(
-            "аргумент має бути текстом у UTF-8",
-            "an argument must be a text in UTF-8",
-        )
-        .to_owned(),
-        _ => pick("непридатні аргументи", "unusable arguments").to_owned(),
+        ErrorKind::TooManyValues => tr!("{argument} takes no value", argument),
+        ErrorKind::InvalidUtf8 => tr!("an argument must be a text in UTF-8").to_owned(),
+        _ => tr!("unusable arguments").to_owned(),
     };
     match advice(error) {
         Some(advice) => format!("{text}; {advice}"),
@@ -141,26 +133,17 @@ fn mistake(error: &Error) -> String {
 
 fn wrong_value(argument: &str, value: &str) -> String {
     if value.is_empty() {
-        tr!(
-            "для {argument} потрібне значення",
-            "{argument} needs a value"
-        )
+        tr!("{argument} needs a value", argument)
     } else {
-        tr!(
-            "непридатне значення \"{value}\" для {argument}",
-            "unusable value \"{value}\" for {argument}"
-        )
+        tr!("unusable value \"{value}\" for {argument}", value, argument)
     }
 }
 
 fn conflict(argument: &str, other: &str) -> String {
     if other.is_empty() || argument == other {
-        tr!("{argument} вказано двічі", "{argument} is given twice")
+        tr!("{argument} is given twice", argument)
     } else {
-        tr!(
-            "{argument} не поєднується з {other}",
-            "{argument} cannot be used with {other}"
-        )
+        tr!("{argument} cannot be used with {other}", argument, other)
     }
 }
 
@@ -170,21 +153,21 @@ fn advice(error: &Error) -> Option<String> {
         .into_iter()
         .filter_map(|kind| shown(error.get(kind)));
     if let Some(values) = possible.find(|values| !values.is_empty()) {
-        return Some(tr!("можливі: {values}", "possible: {values}"));
+        return Some(tr!("possible: {values}", values));
     }
     if error.kind() == ErrorKind::ValueValidation {
         let value = shown(error.get(ContextKind::InvalidValue)).unwrap_or_default();
         let is_number = value.bytes().all(|byte| byte.is_ascii_digit());
         let text = if is_number {
-            pick("число завелике", "the number is too big")
+            tr!("the number is too big")
         } else {
-            pick("потрібне ціле число", "a whole number is needed")
+            tr!("a whole number is needed")
         };
         return Some(text.to_owned());
     }
     let alike = [ContextKind::SuggestedArg, ContextKind::SuggestedSubcommand];
     let alike = alike.into_iter().find_map(|kind| shown(error.get(kind)))?;
-    Some(tr!("можливо, {alike}", "perhaps {alike}"))
+    Some(tr!("perhaps {alike}", alike))
 }
 
 fn shown(value: Option<&ContextValue>) -> Option<String> {

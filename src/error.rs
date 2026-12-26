@@ -4,7 +4,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::language::{pick, tr};
+use crate::language::tr;
 
 /// What the program was doing with a file when it failed.
 #[derive(Clone, Copy, Debug)]
@@ -27,23 +27,28 @@ pub(crate) enum Action {
 }
 
 impl Action {
-    fn title(self) -> &'static str {
+    fn failure(self, path: &Path, source: &io::Error) -> String {
+        let path = path.display();
         match self {
-            Self::Read => pick("прочитати", "read"),
-            Self::Create => pick("створити", "create"),
-            Self::Find => pick("знайти", "find"),
-            Self::Examine => pick("перевірити", "examine"),
-            Self::KeepOwner => pick("зберегти власника файлу", "keep the owner of"),
-            Self::KeepPermissions => pick("зберегти права", "keep the permissions of"),
-            Self::Write => pick("записати", "write"),
-            Self::Compress => pick("стиснути", "compress"),
-            Self::Open => pick("відкрити", "open"),
-            Self::Run => pick("запустити", "run"),
-            Self::MakeKeyFrom => pick("створити ключ із", "make a key from"),
-            Self::ReadKey => pick("прочитати ключ", "read the key"),
-            Self::CreateKey => pick("створити ключ", "create the key"),
-            Self::Mount => pick("змонтувати", "mount"),
-            Self::WatchSignals => pick("стежити за сигналами", "watch the signals of"),
+            Self::Read => tr!("cannot read {path}: {source}", path, source),
+            Self::Create => tr!("cannot create {path}: {source}", path, source),
+            Self::Find => tr!("cannot find {path}: {source}", path, source),
+            Self::Examine => tr!("cannot examine {path}: {source}", path, source),
+            Self::KeepOwner => tr!("cannot keep the owner of {path}: {source}", path, source),
+            Self::KeepPermissions => tr!(
+                "cannot keep the permissions of {path}: {source}",
+                path,
+                source
+            ),
+            Self::Write => tr!("cannot write {path}: {source}", path, source),
+            Self::Compress => tr!("cannot compress {path}: {source}", path, source),
+            Self::Open => tr!("cannot open {path}: {source}", path, source),
+            Self::Run => tr!("cannot run {path}: {source}", path, source),
+            Self::MakeKeyFrom => tr!("cannot make a key from {path}: {source}", path, source),
+            Self::ReadKey => tr!("cannot read the key {path}: {source}", path, source),
+            Self::CreateKey => tr!("cannot create the key {path}: {source}", path, source),
+            Self::Mount => tr!("cannot mount {path}: {source}", path, source),
+            Self::WatchSignals => tr!("cannot watch the signals of {path}: {source}", path, source),
         }
     }
 }
@@ -80,18 +85,10 @@ impl fmt::Display for Error {
                 action,
                 path,
                 source,
-            } => {
-                let (action, path) = (action.title(), path.display());
-                let text = tr!(
-                    "не вдалося {action} {path}: {source}",
-                    "cannot {action} {path}: {source}"
-                );
-                out.write_str(&text)
+            } => out.write_str(&action.failure(path, source)),
+            Self::Output(source) => {
+                out.write_str(&tr!("cannot print the result: {source}", source))
             }
-            Self::Output(source) => out.write_str(&tr!(
-                "не вдалося вивести результат: {source}",
-                "cannot print the result: {source}"
-            )),
             Self::Invalid(text) => out.write_str(text),
             Self::Reported => Ok(()),
         }

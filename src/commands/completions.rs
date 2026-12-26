@@ -8,15 +8,15 @@ use clap_complete::{Shell, generate};
 use crate::cli;
 use crate::error::Result;
 use crate::help;
-use crate::language::pick;
+use crate::language::tr;
 
 #[derive(Debug, Args)]
 pub(crate) struct Options {
     #[arg(
         value_enum,
-        value_name = pick("ОБОЛОНКА", "SHELL"),
+        value_name = tr!("SHELL"),
         help_heading = help::arguments(),
-        help = pick("Для якої оболонки створити скрипт", "The shell to make the script for")
+        help = tr!("The shell to make the script for")
     )]
     shell: ShellName,
 }

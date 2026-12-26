@@ -21,7 +21,7 @@ use crate::bytes::Bytes;
 use crate::cli::{ReadOptions, RuleOptions};
 use crate::error::{Action, Error, Result};
 use crate::help;
-use crate::language::{self, Language, pick, tr};
+use crate::language::{self, Language, tr};
 use crate::log::filter::Filter;
 use crate::masking::mask::Mode;
 use crate::mounting::folder::{Access, Folder};
@@ -36,15 +36,9 @@ const BACKGROUND: &str = "OLC_MOUNT_IN_BACKGROUND";
 /// The modes that keep the places of the original, so that any part can be read at once.
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum MountMode {
-    #[value(help = pick(
-        "[EMAIL:9c1f03ab72de***]: мітка тієї самої довжини, що й значення",
-        "[EMAIL:9c1f03ab72de***]: a label as long as the value"
-    ))]
+    #[value(help = tr!("[EMAIL:9c1f03ab72de***]: a label as long as the value"))]
     PaddedLabel,
-    #[value(help = pick(
-        "Підставне значення тієї самої довжини",
-        "A made-up value of the same length"
-    ))]
+    #[value(help = tr!("A made-up value of the same length"))]
     SameLength,
 }
 
@@ -61,77 +55,54 @@ impl From<MountMode> for Mode {
 pub(crate) struct Options {
     #[arg(
         required = true,
-        value_name = pick("ЛОГ", "LOG"),
+        value_name = tr!("LOG"),
         value_hint = ValueHint::FilePath,
         help_heading = help::arguments(),
-        help = pick(
-            "Логи; кожен буде в папці під своїм ім'ям",
-            "Logs; each will be in the folder under its own name"
-        )
+        help = tr!("Logs; each will be in the folder under its own name")
     )]
     files: Vec<PathBuf>,
     #[arg(
         required = true,
-        value_name = pick("ПАПКА", "FOLDER"),
+        value_name = tr!("FOLDER"),
         value_hint = ValueHint::DirPath,
         help_heading = help::arguments(),
-        help = pick(
-            "Порожня папка; якщо її немає, буде створено",
-            "An empty folder; created if it does not exist"
-        )
+        help = tr!("An empty folder; created if it does not exist")
     )]
     folder: PathBuf,
     #[arg(
         long,
         help_heading = help::masking(),
-        help = pick(
-            "Спершу прочитати весь лог, щоб ховати всюди й секрети, названі в його старих \
-            записах; секрети нових записів ховаються всюди завжди",
-            "Read the whole log first, to hide everywhere also the secrets named in its old \
-            records; the secrets of new records are always hidden everywhere"
-        )
+        help = tr!("Read the whole log first, to hide everywhere also the secrets named in its old \
+            records; the secrets of new records are always hidden everywhere")
     )]
     two_pass: bool,
     #[arg(
         long,
         value_enum,
-        value_name = pick("РЕЖИМ", "MODE"),
+        value_name = tr!("MODE"),
         help_heading = help::masking(),
-        help = pick(
-            "Чим замінювати значення; типово padded-label",
-            "What to replace values with; padded-label by default"
-        )
+        help = tr!("What to replace values with; padded-label by default")
     )]
     mode: Option<MountMode>,
     #[arg(
         long,
-        value_name = pick("ФАЙЛ", "FILE"),
+        value_name = tr!("FILE"),
         value_hint = ValueHint::FilePath,
         help_heading = help::masking(),
-        help = pick(
-            "Файл із ключем міток; якщо його немає, буде створено",
-            "File with the key of the labels; created if it does not exist"
-        )
+        help = tr!("File with the key of the labels; created if it does not exist")
     )]
     key_file: Option<PathBuf>,
     #[arg(
         long,
         help_heading = help::reading(),
-        help = pick(
-            "Не переходити у фон; Ctrl+C завершує роботу",
-            "Do not go to the background; Ctrl+C ends the work"
-        )
+        help = tr!("Do not go to the background; Ctrl+C ends the work")
     )]
     foreground: bool,
     #[arg(
         long,
         help_heading = help::reading(),
-        help = pick(
-            "Дозволити читати замаскований лог усім користувачам комп'ютера; типово його читає \
-            лише той, хто запустив mount",
-            "Let everyone on this computer read the masked log; by default only the user who \
-            started mount reads it"
-        )
+        help = tr!("Let everyone on this computer read the masked log; by default only the user who \
+            started mount reads it")
     )]
     allow_other: bool,
     #[command(flatten)]
@@ -150,13 +121,7 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
         let name = file.file_name().unwrap_or_default();
         writeln!(output, "{}", options.folder.join(name).display())?;
     }
-    eprintln!(
-        "{}",
-        tr!(
-            "Щоб прибрати: olc unmount {folder}",
-            "To remove it: olc unmount {folder}"
-        )
-    );
+    eprintln!("{}", tr!("To remove it: olc unmount {folder}", folder));
     Ok(())
 }
 
@@ -221,11 +186,9 @@ fn pass_messages(mut messages: ChildStderr) -> Result<bool> {
 fn serve(options: &Options) -> Result<()> {
     if !Path::new("/dev/fuse").exists() {
         return Err(Error::Invalid(
-            pick(
-                "немає /dev/fuse, без нього віртуальний файл неможливий; у контейнері цей \
-                пристрій дозволяють на хості. Без нього працюють stream і clean",
+            tr!(
                 "there is no /dev/fuse, and a virtual file is impossible without it; for a \
-                container this device is allowed on the host. stream and clean work without it",
+                container this device is allowed on the host. stream and clean work without it"
             )
             .to_owned(),
         ));
@@ -282,8 +245,6 @@ fn serve(options: &Options) -> Result<()> {
         eprintln!(
             "{}",
             tr!(
-                "Увага: без --two-pass ховається менше, ніж у clean: секрет, названий лише в \
-                записах, зроблених до запуску mount, може лишитися відкритим в інших місцях",
                 "Warning: without --two-pass less is hidden than by clean: a secret named only \
                 in the records made before mount was started may stay open in other places"
             )
@@ -296,9 +257,8 @@ fn serve(options: &Options) -> Result<()> {
         eprintln!(
             "{}",
             tr!(
-                "Готово: {}. Ctrl+C завершує роботу.",
-                "Ready: {}. Ctrl+C ends the work.",
-                folder.display()
+                "Ready: {folder}. Ctrl+C ends the work.",
+                folder = folder.display()
             )
         );
     }
@@ -315,9 +275,9 @@ fn is_missing(folder: &Path) -> Result<bool> {
     if mounted_type(folder)?.is_some() {
         let folder = folder.display();
         return Err(Error::Invalid(tr!(
-            "у {folder} уже щось змонтовано; якщо це лог, спершу olc unmount {folder}",
             "something is already mounted at {folder}; if it is a log, first run olc \
-                unmount {folder}"
+                unmount {folder}",
+            folder
         )));
     }
     let has_files = fs::read_dir(folder).map(|mut entries| entries.next().is_some());
@@ -326,8 +286,8 @@ fn is_missing(folder: &Path) -> Result<bool> {
         Ok(true) => {
             let folder = folder.display();
             Err(Error::Invalid(tr!(
-                "папка {folder} не порожня",
-                "the folder {folder} is not empty"
+                "the folder {folder} is not empty",
+                folder
             )))
         }
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(true),
@@ -345,9 +305,8 @@ fn with_full_paths(mut sources: Vec<Source>) -> Result<Vec<Source>> {
         let name = source.path.file_name().unwrap_or_default().to_owned();
         if names.contains(&name) {
             return Err(Error::Invalid(tr!(
-                "кілька логів мають однакову назву: {}",
-                "several logs have the same name: {}",
-                name.display()
+                "several logs have the same name: {name}",
+                name = name.display()
             )));
         }
         names.push(name);
@@ -357,12 +316,9 @@ fn with_full_paths(mut sources: Vec<Source>) -> Result<Vec<Source>> {
 
 fn others_not_allowed() -> Error {
     Error::Invalid(
-        pick(
-            "звичайному користувачеві не дозволено --allow-other; додайте рядок \
-            user_allow_other до /etc/fuse.conf (це може зробити root) або приберіть \
-            --allow-other",
+        tr!(
             "an ordinary user is not allowed to use --allow-other; add the line \
-            user_allow_other to /etc/fuse.conf (root can do it) or remove --allow-other",
+            user_allow_other to /etc/fuse.conf (root can do it) or remove --allow-other"
         )
         .to_owned(),
     )

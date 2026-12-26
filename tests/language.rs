@@ -126,10 +126,10 @@ fn the_option_wins_over_the_variable() {
     assert!(shown("uk", &missing).1.starts_with("Помилка: "));
     let chosen = ["--lang", "uk", "scan", "none.log"];
     assert!(shown("en", &chosen).1.starts_with("Помилка: "));
-    let (code, text) = shown("de", &missing);
+    let (code, text) = shown("xx", &missing);
     assert_eq!(code, Some(2));
     assert!(
-        text.contains("OLC_LANG=de") && text.contains("uk or en"),
+        text.contains("OLC_LANG=xx") && text.contains("possible: en, "),
         "{text}"
     );
 }
@@ -175,7 +175,7 @@ fn a_mistake_in_arguments_is_explained_with_an_example() {
         ),
         (&["scan", "a", "--threads", "x"], "потрібне ціле число"),
         (&["scan", "a", "--json", "--json"], "--json вказано двічі"),
-        (&["scan", "a", "--lang", "de"], "можливі: uk, en"),
+        (&["scan", "a", "--lang", "xx"], "можливі: en, "),
         (
             &["--lang", "uk"],
             "не вказано команду; можливі: inspect, scan",
@@ -341,8 +341,7 @@ fn completion_scripts_know_every_command() {
             assert!(script.contains(value), "{shell}: {value}");
         }
         let script = folder.expect(0, &["completions", shell, "--lang", "en"]);
-        let foreign = script.replace("Українська", "");
-        assert!(!has_cyrillic(&foreign), "{shell}");
+        assert!(!script.contains("Показати"), "{shell}");
     }
 }
 

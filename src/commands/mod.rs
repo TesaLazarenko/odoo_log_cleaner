@@ -61,10 +61,9 @@ fn check_filter(source: &Source, filter: &Filter) -> Result<()> {
 fn no_records(path: &Path) -> Error {
     let path = path.display();
     Error::Invalid(tr!(
-        "{path}: записів Odoo не знайдено, а відбір працює лише з ними; якщо це лог Odoo, \
-            вкажіть --format",
         "{path}: no records of Odoo are found, and only they can be selected; if this is a \
-            log of Odoo, give --format"
+            log of Odoo, give --format",
+        path
     ))
 }
 
@@ -77,9 +76,8 @@ fn key(path: Option<&Path>) -> Result<Key> {
         eprintln!(
             "{}",
             tr!(
-                "Увага: ключ {} можуть прочитати інші користувачі.",
-                "Warning: other users can read the key {}.",
-                path.display()
+                "Warning: other users can read the key {path}.",
+                path = path.display()
             )
         );
     }
@@ -163,11 +161,9 @@ fn warn_full(count: usize) {
     eprintln!(
         "{}",
         tr!(
-            "Увага: різних секретів понад {}. Решту буде сховано лише там, де їх видно за \
-            назвою поля, місцем або виглядом.",
-            "Warning: there are more than {} different secrets. The rest will be hidden only \
+            "Warning: there are more than {count} different secrets. The rest will be hidden only \
             where the name of the field, the place or the look gives them away.",
-            grouped(count as u64)
+            count = grouped(count as u64)
         )
     );
 }

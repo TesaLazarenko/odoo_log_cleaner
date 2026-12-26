@@ -449,10 +449,7 @@ impl Window {
 
     fn mismatch(&self) -> Error {
         let path = self.path.display();
-        Error::Invalid(tr!(
-            "{path}: не вдалося знайти початок запису",
-            "{path}: cannot find the beginning of a record"
-        ))
+        Error::Invalid(tr!("{path}: cannot find the beginning of a record", path))
     }
 }
 

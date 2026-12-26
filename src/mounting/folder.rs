@@ -118,7 +118,7 @@ impl Folder {
         let is_missing = matches!(&error, Error::File { source, .. }
             if source.kind() == io::ErrorKind::NotFound);
         if self.prints_errors && !is_missing {
-            eprintln!("{}", tr!("Помилка: {error}", "Error: {error}"));
+            eprintln!("{}", tr!("Error: {error}", error));
         }
         match error {
             Error::File { source, .. } => source.into(),

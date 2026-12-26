@@ -11,7 +11,7 @@ use crate::bytes::{Bytes, count_lines};
 use crate::cli::{ReadOptions, RuleOptions, choose_mode};
 use crate::error::{Action, Error, Result};
 use crate::help;
-use crate::language::{pick, tr};
+use crate::language::tr;
 use crate::log::filter::{Filter, FilterOptions};
 use crate::log::record::{Format, Layout, SAMPLE_LINES};
 use crate::masking::engine::{Block, Engine};
@@ -24,56 +24,40 @@ use crate::reading::text::too_long;
 #[derive(Debug, Args)]
 pub(crate) struct Options {
     #[arg(
-        value_name = pick("ЛОГ", "LOG"),
+        value_name = tr!("LOG"),
         value_hint = ValueHint::FilePath,
         help_heading = help::arguments(),
-        help = pick(
-            "Лог; без нього або з \"-\" читається стандартний вхід",
-            "Log; without it or with \"-\" the standard input is read"
-        )
+        help = tr!("Log; without it or with \"-\" the standard input is read")
     )]
     file: Option<PathBuf>,
     #[arg(
         short,
         long,
         help_heading = help::reading(),
-        help = pick(
-            "Чекати нових записів, як tail -F; ротація враховується",
-            "Wait for new records like tail -F; rotation is followed"
-        )
+        help = tr!("Wait for new records like tail -F; rotation is followed")
     )]
     follow: bool,
     #[arg(
         long,
         help_heading = help::masking(),
-        help = pick(
-            "Спершу прочитати весь файл, щоб сховати секрети й там, де вони стоять раніше, ніж \
-            їх видно за назвою поля",
-            "Read the whole file first, to hide secrets also where they stand before the name \
-            of a field gives them away"
-        )
+        help = tr!("Read the whole file first, to hide secrets also where they stand before the name \
+            of a field gives them away")
     )]
     two_pass: bool,
     #[arg(
         long,
         value_enum,
-        value_name = pick("РЕЖИМ", "MODE"),
+        value_name = tr!("MODE"),
         help_heading = help::masking(),
-        help = pick(
-            "Чим замінювати значення; типово label",
-            "What to replace values with; label by default"
-        )
+        help = tr!("What to replace values with; label by default")
     )]
     mode: Option<Mode>,
     #[arg(
         long,
-        value_name = pick("ФАЙЛ", "FILE"),
+        value_name = tr!("FILE"),
         value_hint = ValueHint::FilePath,
         help_heading = help::masking(),
-        help = pick(
-            "Файл із ключем міток; якщо його немає, буде створено",
-            "File with the key of the labels; created if it does not exist"
-        )
+        help = tr!("File with the key of the labels; created if it does not exist")
     )]
     key_file: Option<PathBuf>,
     #[command(flatten)]
@@ -117,8 +101,8 @@ fn stream_file(
     if options.follow && source.packing.is_some() {
         let path = source.path.display();
         return Err(Error::Invalid(tr!(
-            "{path} – архів, у ньому не з'являться нові записи; приберіть --follow",
-            "{path} is an archive, no new records will appear in it; remove --follow"
+            "{path} is an archive, no new records will appear in it; remove --follow",
+            path
         )));
     }
     if options.follow {
@@ -184,16 +168,12 @@ fn stream_pipe(
 ) -> Result<()> {
     if options.two_pass {
         return Err(Error::Invalid(
-            pick(
-                "--two-pass потребує звичайного файлу: стандартний вхід не можна прочитати \
-                двічі",
-                "--two-pass needs a regular file: the standard input cannot be read twice",
-            )
-            .to_owned(),
+            tr!("--two-pass needs a regular file: the standard input cannot be read twice")
+                .to_owned(),
         ));
     }
     engine.set_filter(filter);
-    let stdin = Path::new(pick("стандартний вхід", "standard input"));
+    let stdin = Path::new(tr!("standard input"));
     let mut feed = match path {
         Some(path) => Pipe::new(
             File::open(path).map_err(Error::file(Action::Open, path))?,

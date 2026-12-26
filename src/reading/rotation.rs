@@ -95,10 +95,9 @@ impl History {
             eprintln!(
                 "{}",
                 tr!(
-                    "Увага: {path} уже стиснено, його записів тут не буде. Очистьте його \
-                    окремо: olc clean {path} -o <файл>",
                     "Warning: {path} is already compressed, its records will not be here. Clean \
-                    it separately: olc clean {path} -o <file>"
+                    it separately: olc clean {path} -o <file>",
+                    path
                 )
             );
             self.beginnings.push(log.beginning);

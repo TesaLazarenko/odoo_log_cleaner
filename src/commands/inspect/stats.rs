@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::commands::grouped;
 use crate::error::Result;
-use crate::language::{Language, pick, tr};
+use crate::language::{Language, tr};
 use crate::log::access::Request;
 use crate::log::entry::{Entry, Topic};
 use crate::log::record::{Format, Layout, Records};
@@ -182,25 +182,20 @@ impl Stats {
             self.has_requests_before_odoo_20,
             self.has_requests_of_odoo_20,
         ) {
-            (Format::Plain, ..) => language.pick(
-                "довільний текст, записів Odoo не знайдено",
-                "plain text, no records of Odoo are found",
-            ),
-            (Format::Json, ..) => language.pick("JSON-лог Odoo 20", "JSON log of Odoo 20"),
+            (Format::Plain, ..) => tr!(for language, "plain text, no records of Odoo are found"),
+            (Format::Json, ..) => tr!(for language, "JSON log of Odoo 20"),
             (Format::Text, true, false) => {
-                language.pick("текстовий лог Odoo 17–19", "text log of Odoo 17–19")
+                tr!(for language, "text log of Odoo 17–19")
             }
             (Format::Text, false, true) => {
-                language.pick("текстовий лог Odoo 20", "text log of Odoo 20")
+                tr!(for language, "text log of Odoo 20")
             }
-            (Format::Text, true, true) => language.pick(
-                "текстові логи різних версій Odoo",
-                "text logs of different versions of Odoo",
-            ),
-            (Format::Text, false, false) => language.pick(
-                "текстовий лог Odoo, версію не визначено: немає запитів",
-                "text log of Odoo, the version is unknown: there are no requests",
-            ),
+            (Format::Text, true, true) => {
+                tr!(for language, "text logs of different versions of Odoo")
+            }
+            (Format::Text, false, false) => {
+                tr!(for language, "text log of Odoo, the version is unknown: there are no requests")
+            }
         };
         match layout.prefix.title(language) {
             Some(prefix) => format!("{name}, {prefix}"),
@@ -212,49 +207,29 @@ impl Stats {
         let megabytes = source.size_at_opening().div_ceil(1 << 20);
         writeln!(output, "{}", source.path.display())?;
         let mut row = |label: &str, value: &str| writeln!(output, "  {label:<10} {value}");
-        row(
-            pick("Формат:", "Format:"),
-            &self.describe_format(source.layout),
-        )?;
+        row(tr!("Format:"), &self.describe_format(source.layout))?;
         let (size, count) = (grouped(megabytes), grouped(self.records));
         row(
-            pick("Розмір:", "Size:"),
-            &tr!(
-                "{size} МіБ, записів {count}",
-                "{size} MiB, records: {count}"
-            ),
+            tr!("Size:"),
+            &tr!("{size} MiB, records: {count}", size, count),
         )?;
         if self.records == 0 {
             return Ok(());
         }
-        row(
-            pick("Період:", "Period:"),
-            &format!("{} – {}", self.first, self.last),
-        )?;
-        row(pick("Бази:", "Databases:"), &names(&self.databases, top))?;
-        row(
-            pick("Процесів:", "Processes:"),
-            &self.processes.len().to_string(),
-        )?;
+        row(tr!("Period:"), &format!("{} – {}", self.first, self.last))?;
+        row(tr!("Databases:"), &names(&self.databases, top))?;
+        row(tr!("Processes:"), &self.processes.len().to_string())?;
         if !self.logins.is_empty() {
             let number = |name: &str| grouped(self.logins.get(name).copied().unwrap_or_default());
             let (good, bad) = (number("successful"), number("failed"));
-            let text = tr!(
-                "успішних {good}, невдалих {bad}",
-                "successful {good}, failed {bad}"
-            );
-            row(pick("Входи:", "Logins:"), &text)?;
+            let text = tr!("successful {good}, failed {bad}", good, bad);
+            row(tr!("Logins:"), &text)?;
         }
-        table(output, pick("Рівні", "Levels"), &self.levels, usize::MAX)?;
-        table(output, pick("Вміст", "Content"), &self.topics, usize::MAX)?;
-        table(output, pick("Логери", "Loggers"), &self.loggers, top)?;
-        table(output, pick("Помилки", "Errors"), &self.errors, top)?;
-        table(
-            output,
-            pick("Коди відповіді", "Response codes"),
-            &self.statuses,
-            usize::MAX,
-        )?;
+        table(output, tr!("Levels"), &self.levels, usize::MAX)?;
+        table(output, tr!("Content"), &self.topics, usize::MAX)?;
+        table(output, tr!("Loggers"), &self.loggers, top)?;
+        table(output, tr!("Errors"), &self.errors, top)?;
+        table(output, tr!("Response codes"), &self.statuses, usize::MAX)?;
         self.print_routes(top, output)
     }
 
@@ -262,17 +237,13 @@ impl Stats {
         if self.routes.is_empty() {
             return Ok(());
         }
-        writeln!(
-            output,
-            "{}",
-            tr!("\nНайчастіші звернення", "\nMost frequent requests")
-        )?;
+        writeln!(output, "{}", tr!("\nMost frequent requests"))?;
         writeln!(
             output,
             "  {:>12} {:>10} {:>10}",
-            pick("кількість", "count"),
-            pick("середнє, с", "mean, s"),
-            pick("найдовше", "longest")
+            tr!("count"),
+            tr!("mean, s"),
+            tr!("longest")
         )?;
         for (name, route) in self.top_routes(top) {
             let shown = |seconds: Option<f64>| {
@@ -286,11 +257,7 @@ impl Stats {
         if self.slowest.is_empty() {
             return Ok(());
         }
-        writeln!(
-            output,
-            "{}",
-            tr!("\nНайповільніші запити, с", "\nSlowest requests, s")
-        )?;
+        writeln!(output, "{}", tr!("\nSlowest requests, s"))?;
         for (seconds, name) in self.slowest.iter().take(top) {
             writeln!(output, "  {seconds:>12.3}  {}", printable(name))?;
         }
@@ -367,7 +334,7 @@ fn names(counts: &Counts, top: usize) -> String {
     let rows = largest(counts, top);
     let names: Vec<String> = rows.iter().map(|(name, _)| printable(name)).collect();
     if names.is_empty() {
-        pick("не вказано", "not given").to_owned()
+        tr!("not given").to_owned()
     } else {
         names.join(", ")
     }
@@ -388,7 +355,7 @@ fn table(output: &mut dyn Write, title: &str, counts: &Counts, top: usize) -> Re
     }
     if counts.len() > top {
         let rest = grouped((counts.len() - top) as u64);
-        writeln!(output, "  {:>12}  {}", "…", tr!("ще {rest}", "{rest} more"))?;
+        writeln!(output, "  {:>12}  {}", "…", tr!("{rest} more", rest))?;
     }
     Ok(())
 }
@@ -423,15 +390,15 @@ fn signature(message: &[u8], language: Language) -> String {
         .lines()
         .rev()
         .find_map(|line| line.trim().strip_prefix("File \""));
-    let place = place.map_or_else(String::new, |place| {
-        let file = place.split('"').next().unwrap_or_default();
-        let name: Vec<&str> = file.rsplit('/').take(3).collect();
-        let function = place.rsplit(", in ").next().unwrap_or_default();
-        let name: Vec<&str> = name.into_iter().rev().collect();
-        let preposition = language.pick("у", "in");
-        format!(" {preposition} {} ({function})", name.join("/"))
-    });
-    without_numbers(&format!("{kind}{place}"))
+    let Some(place) = place else {
+        return without_numbers(kind);
+    };
+    let file = place.split('"').next().unwrap_or_default();
+    let name: Vec<&str> = file.rsplit('/').take(3).collect();
+    let function = place.rsplit(", in ").next().unwrap_or_default();
+    let name: Vec<&str> = name.into_iter().rev().collect();
+    let place = name.join("/");
+    without_numbers(&tr!(for language, "{kind} in {place} ({function})", kind, place, function))
 }
 
 fn without_numbers(text: &str) -> String {
@@ -463,9 +430,9 @@ mod tests {
                 line {number}, in confirm\n    raise UserError(x)\nodoo.exceptions.UserError: No {number}\n"
             )
         };
-        let expected = "odoo.exceptions.UserError у b/sale/order.py (confirm)";
-        assert_eq!(signature(error(1).as_bytes(), Language::Uk), expected);
-        assert_eq!(signature(error(22).as_bytes(), Language::Uk), expected);
+        let expected = "odoo.exceptions.UserError in b/sale/order.py (confirm)";
+        assert_eq!(signature(error(1).as_bytes(), Language::ENGLISH), expected);
+        assert_eq!(signature(error(22).as_bytes(), Language::ENGLISH), expected);
         for (text, expected) in [
             ("Order 15 failed for v25", "Order N failed for v25"),
             ("failed ORIGIN2 now", "failed ORIGIN2 now"),
@@ -480,9 +447,9 @@ mod tests {
             let names = first..first + MOST_NAMES;
             names.map(|number| (number.to_string(), 1)).collect()
         };
-        let mut stats = Stats::new(10, Language::En);
+        let mut stats = Stats::new(10, Language::ENGLISH);
         stats.errors = full(0);
-        let mut other = Stats::new(10, Language::En);
+        let mut other = Stats::new(10, Language::ENGLISH);
         other.errors = full(1);
         stats.merge(other);
         assert_eq!(stats.errors.len(), MOST_NAMES);
@@ -497,7 +464,7 @@ mod tests {
             status: "200".into(),
             seconds,
         };
-        let mut stats = Stats::new(10, Language::En);
+        let mut stats = Stats::new(10, Language::ENGLISH);
         stats.add_request(&request(Some(2.0)));
         stats.add_request(&request(None));
         let route = &stats.routes["GET /web"];
@@ -508,7 +475,7 @@ mod tests {
 
     #[test]
     fn a_route_without_durations_has_no_mean() {
-        let mut stats = Stats::new(10, Language::En);
+        let mut stats = Stats::new(10, Language::ENGLISH);
         stats.add_request(&Request {
             method: "GET".into(),
             route: "/web".into(),

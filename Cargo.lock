@@ -455,11 +455,13 @@ dependencies = [
  "jiff",
  "memchr",
  "mimalloc",
+ "proc-macro2",
  "regex",
  "serde",
  "serde_json",
  "sha2",
  "signal-hook",
+ "syn 3.0.10",
  "toml",
  "zstd",
 ]

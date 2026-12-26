@@ -10,7 +10,7 @@ use super::{Outcome, learn, open};
 use crate::cli::{ReadOptions, RuleOptions};
 use crate::error::Result;
 use crate::help;
-use crate::language::pick;
+use crate::language::tr;
 use crate::log::filter::{Filter, FilterOptions};
 use crate::masking::mask::{Key, Mode};
 
@@ -18,28 +18,22 @@ use crate::masking::mask::{Key, Mode};
 pub(crate) struct Options {
     #[arg(
         required = true,
-        value_name = pick("ЛОГ", "LOG"),
+        value_name = tr!("LOG"),
         value_hint = ValueHint::FilePath,
         help_heading = help::arguments(),
-        help = pick("Логи", "Logs")
+        help = tr!("Logs")
     )]
     files: Vec<PathBuf>,
     #[arg(
         long,
         help_heading = help::result(),
-        help = pick(
-            "Показати кожну знахідку, а не лише підсумок",
-            "Show every finding, not only the summary"
-        )
+        help = tr!("Show every finding, not only the summary")
     )]
     list: bool,
     #[arg(
         long,
         help_heading = help::result(),
-        help = pick(
-            "Вивести результат у JSON; разом із --list – по об'єкту в рядку",
-            "Print the result as JSON; with --list one object per line"
-        )
+        help = tr!("Print the result as JSON; with --list one object per line")
     )]
     json: bool,
     #[command(flatten)]

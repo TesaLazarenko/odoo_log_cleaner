@@ -8,7 +8,7 @@ use flate2::bufread::MultiGzDecoder;
 use flate2::write::GzEncoder;
 
 use crate::bytes::{Bytes, has_shape};
-use crate::language::{pick, tr};
+use crate::language::tr;
 use crate::log::record::{Format, Layout};
 
 const BUFFER: usize = 256 << 10;
@@ -93,17 +93,13 @@ pub(crate) fn check_is_text(beginning: &[u8]) -> io::Result<()> {
     let archive = archive.or(is_bzip2.then_some("bzip2"));
     let archive = archive.or(is_tar.then_some("tar"));
     if let Some(name) = archive {
-        let text = tr!(
-            "це архів {name}; спершу розпакуйте його",
-            "this is an archive {name}; unpack it first"
-        );
+        let text = tr!("this is an archive {name}; unpack it first", name);
         return Err(io::Error::new(ErrorKind::InvalidData, text));
     }
     let has_records = || Layout::detect(beginning).format != Format::Plain;
     if is_binary(beginning) && !has_records() {
-        let text = pick(
-            "це не текст у UTF-8: двійковий файл, невідомий архів або текст у UTF-16",
-            "this is not a text in UTF-8: a binary file, an unknown archive or a text in UTF-16",
+        let text = tr!(
+            "this is not a text in UTF-8: a binary file, an unknown archive or a text in UTF-16"
         );
         return Err(io::Error::new(ErrorKind::InvalidData, text));
     }

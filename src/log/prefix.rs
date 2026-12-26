@@ -5,7 +5,7 @@ use std::ops::Range;
 use memchr::memmem;
 
 use crate::bytes::{Bytes, has_shape, is_token};
-use crate::language::Language;
+use crate::language::{Language, tr};
 use crate::masking::mask::mask_length;
 
 pub(crate) const PREFIX_LIMIT: usize = 512;
@@ -91,14 +91,10 @@ impl Prefix {
     pub(crate) fn title(self, language: Language) -> Option<&'static str> {
         match self {
             Self::None => None,
-            Self::Compose => {
-                Some(language.pick("вивід docker compose", "output of docker compose"))
-            }
-            Self::Time => {
-                Some(language.pick("вивід Docker із часом", "output of Docker with time"))
-            }
-            Self::Journal => Some(language.pick("вивід journald", "output of journald")),
-            Self::DockerJson => Some(language.pick("файл Docker json-file", "Docker json-file")),
+            Self::Compose => Some(tr!(for language, "output of docker compose")),
+            Self::Time => Some(tr!(for language, "output of Docker with time")),
+            Self::Journal => Some(tr!(for language, "output of journald")),
+            Self::DockerJson => Some(tr!(for language, "Docker json-file")),
         }
     }
 }

@@ -74,8 +74,8 @@ pub(crate) fn zone(name: &str) -> Result<TimeZone> {
     let found = TimeZone::get(name).or_else(|_| TimeZoneDatabase::bundled().get(name));
     found.map_err(|_| {
         Error::Invalid(tr!(
-            "невідома часова зона \"{name}\"; приклади: Europe/Kyiv, Europe/Warsaw, UTC",
-            "unknown time zone \"{name}\"; examples: Europe/Kyiv, Europe/Warsaw, UTC"
+            "unknown time zone \"{name}\"; examples: Europe/Kyiv, Europe/Warsaw, UTC",
+            name
         ))
     })
 }

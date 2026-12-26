@@ -11,7 +11,7 @@ use crate::bytes::Bytes;
 use crate::cli::{ReadOptions, RuleOptions};
 use crate::error::{Error, Result};
 use crate::help;
-use crate::language::{pick, tr};
+use crate::language::tr;
 use crate::log::filter::Filter;
 use crate::masking::engine::{Block, Engine, Finding};
 use crate::masking::known::Collector;
@@ -24,39 +24,30 @@ const COMPARED_SIZE: u64 = 1 << 20;
 pub(crate) struct Options {
     #[arg(
         required = true,
-        value_name = pick("ЛОГ", "LOG"),
+        value_name = tr!("LOG"),
         value_hint = ValueHint::FilePath,
         help_heading = help::arguments(),
-        help = pick("Очищені логи", "Cleaned logs")
+        help = tr!("Cleaned logs")
     )]
     files: Vec<PathBuf>,
     #[arg(
         long,
-        value_name = pick("ОРИГІНАЛ", "ORIGINAL"),
+        value_name = tr!("ORIGINAL"),
         value_hint = ValueHint::FilePath,
         help_heading = help::result(),
-        help = pick(
-            "Оригінал: перевірити, що знайдені в ньому значення зникли",
-            "The original: check that the values found in it are gone"
-        )
+        help = tr!("The original: check that the values found in it are gone")
     )]
     against: Option<PathBuf>,
     #[arg(
         long,
         help_heading = help::result(),
-        help = pick(
-            "Показати кожну знахідку, а не лише підсумок",
-            "Show every finding, not only the summary"
-        )
+        help = tr!("Show every finding, not only the summary")
     )]
     list: bool,
     #[arg(
         long,
         help_heading = help::result(),
-        help = pick(
-            "Вивести результат у JSON; разом із --list – по об'єкту в рядку",
-            "Print the result as JSON; with --list one object per line"
-        )
+        help = tr!("Print the result as JSON; with --list one object per line")
     )]
     json: bool,
     #[command(flatten)]
@@ -85,11 +76,7 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<Outcome> 
     };
     let [source] = sources.as_slice() else {
         return Err(Error::Invalid(
-            pick(
-                "із --against можна перевірити лише один лог",
-                "with --against only one log can be checked",
-            )
-            .to_owned(),
+            tr!("with --against only one log can be checked").to_owned(),
         ));
     };
     let original = open_log(original, &options.read, &Filter::default())?;
@@ -199,10 +186,7 @@ fn all_values(engine: &Engine, original: &Source, threads: usize) -> Result<Coll
     if all.is_full {
         eprintln!(
             "{}",
-            tr!(
-                "Увага: різних значень в оригіналі забагато, перевірено лише частину.",
-                "Warning: the original has too many different values, only a part was checked."
-            )
+            tr!("Warning: the original has too many different values, only a part was checked.")
         );
     }
     Ok(all)

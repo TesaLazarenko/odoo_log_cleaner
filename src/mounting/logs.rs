@@ -173,10 +173,9 @@ pub(crate) fn refuse_archive(source: &Source) -> Result<()> {
     }
     let path = source.path.display();
     Err(Error::Invalid(tr!(
-        "{path} – архів, його не можна читати з довільного місця; для архівів є stream і \
-            clean",
         "{path} is an archive, it cannot be read from any place; for archives there are \
-            stream and clean"
+            stream and clean",
+        path
     )))
 }
 

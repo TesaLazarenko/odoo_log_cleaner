@@ -215,8 +215,8 @@ impl Text<'_> {
 pub(crate) fn too_long(path: &Path) -> Error {
     let path = path.display();
     Error::Invalid(tr!(
-        "{path}: рядок довший за допустимий, лог не оброблено",
-        "{path}: a line is too long, the log is not processed"
+        "{path}: a line is too long, the log is not processed",
+        path
     ))
 }
 

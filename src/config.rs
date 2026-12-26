@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use crate::detect::{CustomRule, Detector};
 use crate::error::{Action, Error, Result};
-use crate::language::{pick, tr};
+use crate::language::tr;
 use crate::log::time;
 use crate::masking::engine::Engine;
 use crate::masking::kind::{Kind, KindNames};
@@ -84,22 +84,20 @@ impl Settings {
             let kind = settings.names.add(&entry.kind).ok_or_else(|| {
                 let kind = &entry.kind;
                 Error::Invalid(tr!(
-                    "тип \"{kind}\" має починатися з малої латинської літери й далі містити \
-                        лише малі латинські літери, цифри та підкреслення",
                     "the kind \"{kind}\" must begin with a small Latin letter and have only \
-                        small Latin letters, digits and underscores"
+                        small Latin letters, digits and underscores",
+                    kind
                 ))
             })?;
             settings.rules.push(rule(entry, kind)?);
         }
         for name in file.disable {
             let kind = settings.names.find(&name);
-            settings.disabled.push(kind.ok_or_else(|| {
-                Error::Invalid(tr!(
-                    "невідомий тип \"{name}\" у disable",
-                    "unknown kind \"{name}\" in disable"
-                ))
-            })?);
+            settings.disabled.push(
+                kind.ok_or_else(|| {
+                    Error::Invalid(tr!("unknown kind \"{name}\" in disable", name))
+                })?,
+            );
         }
         settings.allowed = file.allow.into_iter().map(String::into_bytes).collect();
         Ok(settings)
@@ -107,15 +105,7 @@ impl Settings {
 
     pub(crate) fn engine(self, mode: Mode, key: &Key) -> Result<Engine> {
         let detector = Detector::new(self.rules, &self.known_values, self.disabled.clone())
-            .ok_or_else(|| {
-                Error::Invalid(
-                    pick(
-                        "завеликий список відомих значень",
-                        "the list of known values is too big",
-                    )
-                    .to_owned(),
-                )
-            })?;
+            .ok_or_else(|| Error::Invalid(tr!("the list of known values is too big").to_owned()))?;
         let masker = Masker::new(mode, key, self.names)?;
         Ok(Engine::new(detector, masker, self.allowed, self.disabled))
     }
@@ -133,8 +123,8 @@ fn default_path<'a>() -> Option<&'a Path> {
     eprintln!(
         "{}",
         tr!(
-            "Налаштування: {DEFAULT_PATH} з поточної папки.",
-            "Settings: {DEFAULT_PATH} of the current folder."
+            "Settings: {path} of the current folder.",
+            path = DEFAULT_PATH
         )
     );
     Some(path)
@@ -148,8 +138,8 @@ fn known_values(path: &Path) -> Result<Vec<Vec<u8>>> {
     let text = text.ok_or_else(|| {
         let path = path.display();
         Error::Invalid(tr!(
-            "{path}: список значень має бути текстом у UTF-8",
-            "{path}: the list of values must be a text in UTF-8"
+            "{path}: the list of values must be a text in UTF-8",
+            path
         ))
     })?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -167,8 +157,8 @@ fn rule(entry: Entry, kind: Kind) -> Result<CustomRule> {
             let regex = Regex::new(&pattern).map_err(|error| Error::Invalid(error.to_string()))?;
             if regex.is_match(b"") {
                 let text = tr!(
-                    "вираз \"{pattern}\" збігається з порожнім рядком",
-                    "the expression \"{pattern}\" matches an empty string"
+                    "the expression \"{pattern}\" matches an empty string",
+                    pattern
                 );
                 return Err(Error::Invalid(text));
             }
@@ -177,8 +167,8 @@ fn rule(entry: Entry, kind: Kind) -> Result<CustomRule> {
         _ => {
             let kind = entry.kind;
             let text = tr!(
-                "правило \"{kind}\" має містити або field, або pattern",
-                "the rule \"{kind}\" must have either field or pattern"
+                "the rule \"{kind}\" must have either field or pattern",
+                kind
             );
             Err(Error::Invalid(text))
         }

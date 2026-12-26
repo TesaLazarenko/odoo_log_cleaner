@@ -126,6 +126,31 @@ cargo test
 Test instances of Odoo 17–20 that write logs are described in [test_env/README.md](test_env/README.md)
 (in Ukrainian).
 
+### Translations
+
+The code has only English texts: `tr!("Create a masked file")`. Every other language is one file in
+`locales`, for example `locales/uk.po`. To add a language, no code is changed:
+
+1. Create `locales/<code>.po`. The translation of the word `English` is the name of the new language:
+
+   ```po
+   msgid "English"
+   msgstr "Polski"
+   ```
+
+2. Print the missing texts as ready records, add them to the file and translate them, in Poedit or in a
+   text editor:
+
+   ```bash
+   cargo test --test translations -- --nocapture
+   ```
+
+3. Build the program: the language appears in `--lang`, `OLC_LANG` and the help. A text without a translation
+   is shown in English. Names in braces, such as `{path}`, stay as they are.
+
+After a change of an English text, change its `msgid` in every file; the tests name the places. The
+Ukrainian translation must be complete.
+
 ### Release
 
 Change `version` in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, commit, then push a tag with

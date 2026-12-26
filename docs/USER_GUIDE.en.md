@@ -461,7 +461,7 @@ olc clean odoo.log.1 -o clean.log --force &&
 | `Warning: without --two-pass less is hidden…` | the program has not learned the secrets of old records; to hide them too, mount the log again with `--two-pass` |
 | `… is still in use` from `unmount` | close the programs that read the log and leave this folder in the terminal |
 | `unknown time zone` | write the full name: `Europe/Kyiv`, not `Kyiv` |
-| `OLC_LANG=…: unknown language …` | the variable `OLC_LANG` can be `uk` or `en` |
+| `OLC_LANG=…: unknown language; possible: …` | the variable `OLC_LANG` must be one of the languages named after `possible:` |
 | `unknown field` in `olc.toml` | a mistake in the name of a setting; allowed are `mode`, `tz`, `disable`, `allow`, `rule` |
 | `cannot read olc.toml` | the file in the current folder is not available; correct its permissions or link, delete it or start the program from another folder |
 | `the list of values must be a text in UTF-8` | save the file for `--known-values` in UTF-8 |

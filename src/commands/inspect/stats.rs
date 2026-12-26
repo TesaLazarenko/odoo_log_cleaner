@@ -485,6 +485,7 @@ fn without_numbers(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::log::prefix::Prefix;
 
     #[test]
     fn repeated_errors_have_one_signature() {
@@ -552,5 +553,73 @@ mod tests {
         let row = shown.lines().last().unwrap();
         let row: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(row, ["1", "–", "–", "GET", "/web"]);
+    }
+
+    #[test]
+    fn json_keeps_the_names_of_topics() {
+        let topics = Topic::ALL.map(|topic| topic.title(Language::default()));
+        let expected = "HTTP SQL RPC mail payments OAuth webhooks cron logins traceback";
+        assert_eq!(topics.join(" "), expected);
+    }
+
+    #[test]
+    fn json_keeps_the_names_of_formats() {
+        let mut stats = Stats::new(1, Language::default());
+        let text = Layout {
+            format: Format::Text,
+            prefix: Prefix::None,
+        };
+        for (before_odoo_20, odoo_20, expected) in [
+            (true, false, "text log of Odoo 17–19"),
+            (false, true, "text log of Odoo 20"),
+            (true, true, "text logs of different versions of Odoo"),
+            (
+                false,
+                false,
+                "text log of Odoo, the version is unknown: there are no requests",
+            ),
+        ] {
+            stats.has_requests_before_odoo_20 = before_odoo_20;
+            stats.has_requests_of_odoo_20 = odoo_20;
+            assert_eq!(stats.describe_format(text), expected);
+        }
+        for (format, prefix, expected) in [
+            (
+                Format::Plain,
+                Prefix::None,
+                "plain text, no records of Odoo are found",
+            ),
+            (Format::Json, Prefix::None, "JSON log of Odoo 20"),
+            (
+                Format::Json,
+                Prefix::Compose,
+                "JSON log of Odoo 20, output of docker compose",
+            ),
+            (
+                Format::Json,
+                Prefix::Time,
+                "JSON log of Odoo 20, output of Docker with time",
+            ),
+            (
+                Format::Json,
+                Prefix::Journal,
+                "JSON log of Odoo 20, output of journald",
+            ),
+            (
+                Format::Json,
+                Prefix::DockerJson,
+                "JSON log of Odoo 20, Docker json-file",
+            ),
+        ] {
+            assert_eq!(stats.describe_format(Layout { format, prefix }), expected);
+        }
+    }
+
+    #[test]
+    fn json_keeps_the_form_of_errors() {
+        let error =
+            b"Traceback (most recent call last):\n  File \"/a/b.py\", line 1, in run\nKeyError: 1";
+        let found = signature(error, Language::default());
+        assert_eq!(found, "KeyError in /a/b.py (run)");
     }
 }

@@ -88,6 +88,9 @@ fn every_text_has_its_translation() {
             .iter()
             .filter(|text| !own.contains_key(*text))
             .collect();
+        if !missing.is_empty() {
+            println!("\n# {}", path.display());
+        }
         for text in &missing {
             println!("\nmsgid {text:?}\nmsgstr \"\"");
         }

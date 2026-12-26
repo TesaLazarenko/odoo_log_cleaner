@@ -138,8 +138,8 @@ The code has only English texts: `tr!("Create a masked file")`. Every other lang
    msgstr "Polski"
    ```
 
-2. Print the missing texts as ready records, add them to the file and translate them, in Poedit or in a
-   text editor:
+2. Print the missing texts as ready records. Add those that stand after the name of your file, such as
+   `# locales/pl.po`, to this file and translate them, in Poedit or in a text editor:
 
    ```bash
    cargo test --test translations -- --nocapture

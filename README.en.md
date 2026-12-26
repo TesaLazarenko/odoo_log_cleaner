@@ -40,7 +40,9 @@ cargo install --path .
 ## Usage
 
 ```bash
-olc inspect odoo.log                           # what the log is and what happens in it
+olc inspect odoo.log                           # errors, endpoints, time of requests and SQL
+olc inspect odoo.log --details --per day       # more details, also by day
+olc inspect odoo.log.1 odoo.log --merge        # one report of several logs
 olc scan odoo.log                              # which secrets it has and where, without the values
 olc clean odoo.log -o clean.log                # create a masked file
 olc check clean.log                            # check it before sharing
@@ -84,7 +86,8 @@ olc stream --level error --db shop odoo.log    # errors of one database
 olc stream --only http,payment --grep "webhook" odoo.log
 ```
 
-Without `--tz` the time is in UTC, as in the log itself.
+Without `--tz` the time is in UTC, as in the log itself. For `inspect` it is also the zone of the report; the
+[guide](docs/USER_GUIDE.en.md#see-the-statistics) explains its numbers.
 
 Equal values have equal labels: `[EMAIL:9c1f03ab72de]`. To find the label of a value, keep the key. Do not
 share it together with the log:

@@ -52,7 +52,15 @@ fn open_log(path: &Path, options: &ReadOptions, filter: &Filter) -> Result<Sourc
 }
 
 fn check_filter(source: &Source, filter: &Filter) -> Result<()> {
-    if source.layout.format == Format::Plain && source.size_at_opening() > 0 && !filter.is_empty() {
+    if filter.is_empty() {
+        return Ok(());
+    }
+    check_records(source)
+}
+
+/// Refuses a text without records of Odoo, where there is nothing to select from.
+fn check_records(source: &Source) -> Result<()> {
+    if source.layout.format == Format::Plain && source.size_at_opening() > 0 {
         return Err(no_records(&source.path));
     }
     Ok(())

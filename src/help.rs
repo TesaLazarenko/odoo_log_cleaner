@@ -75,14 +75,30 @@ const PAGES: &[Page] = &[
         examples: &[
             example(
                 "olc inspect odoo.log",
-                mark!("the period, databases, errors and most frequent requests"),
+                mark!("the period, databases, requests, errors and warnings"),
             ),
             example(
-                "olc inspect odoo.log --level error --top 5",
-                mark!("only errors, 5 lines in every table"),
+                "olc inspect odoo.log --sort total --details",
+                mark!("what takes the most time"),
+            ),
+            example(
+                "olc inspect odoo.log --per day --tz Europe/Kyiv",
+                mark!("requests of every day, also of the first endpoints"),
+            ),
+            example(
+                "olc inspect odoo.log.1 odoo.log --merge --per month",
+                mark!("months from several files"),
+            ),
+            example(
+                "olc inspect odoo.log --level warning --top 50",
+                mark!("only warnings and errors, up to 50 types"),
             ),
         ],
         notes: &[
+            mark!(
+                "The times of the report are in the zone of --tz; in JSON they are in UTC, except the \
+                periods."
+            ),
             mark!("The secrets in the report are masked. The original does not change."),
             USUAL_CODES,
         ],

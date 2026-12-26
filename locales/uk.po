@@ -207,58 +207,17 @@ msgstr "успішних {good}, невдалих {bad}"
 msgid "Logins:"
 msgstr "Входи:"
 
-msgid "Levels"
-msgstr "Рівні"
-
-msgid "Content"
-msgstr "Вміст"
-
 msgid "Loggers"
 msgstr "Логери"
 
-msgid "Errors"
-msgstr "Помилки"
-
-msgid "Response codes"
-msgstr "Коди відповіді"
-
-msgid ""
-"\n"
-"Most frequent requests"
-msgstr ""
-"\n"
-"Найчастіші звернення"
-
-msgid "count"
-msgstr "кількість"
-
-msgid "mean, s"
-msgstr "середнє, с"
-
 msgid "longest"
-msgstr "найдовше"
-
-msgid ""
-"\n"
-"Slowest requests, s"
-msgstr ""
-"\n"
-"Найповільніші запити, с"
+msgstr "макс."
 
 msgid "not given"
 msgstr "не вказано"
 
-msgid "{rest} more"
-msgstr "ще {rest}"
-
 msgid "Logs"
 msgstr "Логи"
-
-msgid "How many lines to show in every table"
-msgstr "Скільки рядків показувати в кожній таблиці"
-
-msgid "Print the result as JSON in English, one object per file"
-msgstr "Вивести результат у JSON англійською, по об'єкту на файл"
 
 msgid "KIND"
 msgstr "ТИП"
@@ -565,12 +524,6 @@ msgstr "створити замаскований файл"
 msgid "check it before giving it to somebody"
 msgstr "перевірити його перед передачею"
 
-msgid "the period, databases, errors and most frequent requests"
-msgstr "період, бази, помилки, найчастіші запити"
-
-msgid "only errors, 5 lines in every table"
-msgstr "лише помилки, по 5 рядків у таблиці"
-
 msgid "how many secrets of every kind there are and where the first one is"
 msgstr "скільки яких секретів і де перший"
 
@@ -714,9 +667,6 @@ msgstr "До цього часу включно; \"2026-12-22\" – до кін�
 
 msgid "ZONE"
 msgstr "ЗОНА"
-
-msgid "Time zone for --since and --until, such as Europe/Kyiv; by default UTC or tz from olc.toml"
-msgstr "Часова зона для --since і --until, наприклад Europe/Kyiv; типово UTC або tz з olc.toml"
 
 msgid "LEVEL"
 msgstr "РІВЕНЬ"
@@ -923,3 +873,213 @@ msgstr "Мова програми: {languages}; типово en або змін�
 
 msgid "{kind} in {place} ({function})"
 msgstr "{kind} у {place} ({function})"
+
+msgid "Add tables of requests by periods"
+msgstr "Додати таблиці запитів за періодами"
+
+msgid "Order of the endpoints: number of requests, total time, P95 or the longest request"
+msgstr "Порядок ендпоінтів: кількість запитів, сумарний час, P95 або найдовший запит"
+
+msgid "Only the requests of this endpoint; the name is as in the table: \"GET /shop\""
+msgstr "Лише запити цього ендпоінта; назва – як у таблиці: \"GET /shop\""
+
+msgid "Also show P50, P99, SQL, the slowest requests and the loggers"
+msgstr "Показати також P50, P99, SQL, найповільніші запити й логери"
+
+msgid "Make one report of all the logs"
+msgstr "Зробити один звіт з усіх логів"
+
+msgid "Time zone for --since, --until and the report of inspect, such as Europe/Kyiv; by default UTC or tz from olc.toml"
+msgstr "Зона для --since, --until і звіту inspect, наприклад Europe/Kyiv; типово UTC або tz з olc.toml"
+
+msgid "How many lines to show in every table, except the periods"
+msgstr "Скільки рядків показувати в кожній таблиці, крім періодів"
+
+msgid "Print the result as JSON in English, one object per file, or one for all with --merge"
+msgstr "Вивести результат у JSON англійською, по об'єкту на файл або один на всі з --merge"
+
+msgid "The times of the report are in the zone of --tz; in JSON they are in UTC, except the periods."
+msgstr "Час у звіті – у зоні --tz, а в JSON – в UTC, крім періодів."
+
+msgid "PERIOD"
+msgstr "ПЕРІОД"
+
+msgid "ORDER"
+msgstr "ПОРЯДОК"
+
+msgid "ENDPOINT"
+msgstr "ЕНДПОІНТ"
+
+msgid "the period, databases, requests, errors and warnings"
+msgstr "період, бази, запити, помилки й попередження"
+
+msgid "what takes the most time"
+msgstr "що забирає найбільше часу"
+
+msgid "requests of every day, also of the first endpoints"
+msgstr "запити за кожен день, також для перших ендпоінтів"
+
+msgid "months from several files"
+msgstr "місяці з кількох файлів"
+
+msgid "only warnings and errors, up to 50 types"
+msgstr "лише попередження й помилки, до 50 типів"
+
+msgid "Levels:"
+msgstr "Рівні:"
+
+msgid "Content:"
+msgstr "Вміст:"
+
+msgid "(no database)"
+msgstr "(без бази)"
+
+msgid "text log of Odoo, the version is unknown: no requests are selected"
+msgstr "текстовий лог Odoo, версію не визначено: запити не відібрано"
+
+msgid "… {rest} more"
+msgstr "… ще {rest}"
+
+msgid "more than {count}"
+msgstr "понад {count}"
+
+msgid "Requests: {count}"
+msgstr "Запити: {count}"
+
+msgid ", without time: {count}"
+msgstr ", без часу: {count}"
+
+msgid ", WebSocket connections: {count}"
+msgstr ", з'єднань WebSocket: {count}"
+
+msgid "Requests: none; Odoo writes them at the level INFO"
+msgstr "Запити: немає; Odoo пише їх на рівні INFO"
+
+msgid "Requests: none are selected"
+msgstr "Запити: серед відібраних записів їх немає"
+
+msgid "Response codes:"
+msgstr "Коди відповіді:"
+
+msgid "time, s"
+msgstr "час, с"
+
+msgid "total"
+msgstr "усього"
+
+msgid "share"
+msgstr "частка"
+
+msgid "mean"
+msgstr "середнє"
+
+msgid "Python and other"
+msgstr "Python та інше"
+
+msgid "together"
+msgstr "разом"
+
+msgid "Endpoints by the number of requests, time in seconds"
+msgstr "Ендпоінти за кількістю запитів, час у секундах"
+
+msgid "Endpoints by total time, time in seconds"
+msgstr "Ендпоінти за сумарним часом, час у секундах"
+
+msgid "Endpoints by P95, time in seconds"
+msgstr "Ендпоінти за P95, час у секундах"
+
+msgid "Endpoints by the longest request, time in seconds"
+msgstr "Ендпоінти за найдовшим запитом, час у секундах"
+
+msgid "requests"
+msgstr "запитів"
+
+msgid "% time"
+msgstr "% часу"
+
+msgid "% SQL"
+msgstr "% SQL"
+
+msgid "queries"
+msgstr "SQL, шт"
+
+msgid "other endpoints: {count}"
+msgstr "інших ендпоінтів: {count}"
+
+msgid "By hour, {zone}, time in seconds"
+msgstr "За годинами, {zone}, час у секундах"
+
+msgid "By day, {zone}, time in seconds"
+msgstr "За днями, {zone}, час у секундах"
+
+msgid "By week from Monday, {zone}, time in seconds"
+msgstr "За тижнями від понеділка, {zone}, час у секундах"
+
+msgid "By month, {zone}, time in seconds"
+msgstr "За місяцями, {zone}, час у секундах"
+
+msgid "start"
+msgstr "початок"
+
+msgid "warnings"
+msgstr "поперед."
+
+msgid "errors"
+msgstr "помилок"
+
+msgid "~ the records cover only a part of this period"
+msgstr "~ записи покривають лише частину цього періоду"
+
+msgid "without records: {count}"
+msgstr "без записів: {count}"
+
+msgid "without selected records: {count}"
+msgstr "без відібраних записів: {count}"
+
+msgid "Number of requests; the numbers are from the table of endpoints"
+msgstr "Кількість запитів; номери – з таблиці ендпоінтів"
+
+msgid "rest"
+msgstr "решта"
+
+msgid "Databases, time in seconds"
+msgstr "Бази, час у секундах"
+
+msgid "records"
+msgstr "записів"
+
+msgid "other databases: {count}"
+msgstr "інших баз: {count}"
+
+msgid "Errors: {count}, types: {types}"
+msgstr "Помилки: {count}, типів: {types}"
+
+msgid "Warnings: {count}, types: {types}"
+msgstr "Попередження: {count}, типів: {types}"
+
+msgid "number"
+msgstr "кількість"
+
+msgid "first"
+msgstr "уперше"
+
+msgid "last"
+msgstr "востаннє"
+
+msgid "other types: {count}"
+msgstr "інших типів: {count}"
+
+msgid "Slowest requests, time in seconds"
+msgstr "Найповільніші запити, час у секундах"
+
+msgid "finished"
+msgstr "завершено"
+
+msgid "other loggers: {count}"
+msgstr "інших логерів: {count}"
+
+msgid "More: --details."
+msgstr "Докладніше: --details."
+
+msgid "By periods: --per hour, day, week or month"
+msgstr "За періодами: --per hour, day, week або month"

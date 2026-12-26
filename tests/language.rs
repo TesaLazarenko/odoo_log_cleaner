@@ -58,12 +58,15 @@ fn messages_and_reports_follow_the_language() {
     fs::copy(&log, folder.path_of("odoo.log")).unwrap();
     folder.write("bad.toml", "disable = [\"nothing\"]\n");
     fs::copy(sample("odoo17.log"), folder.path_of("traceback.log")).unwrap();
-    let lines: [&[&str]; 25] = [
+    let lines: [&[&str]; 28] = [
         &[],
         &["inspect", "traceback.log"],
         &["inspect", "traceback.log", "--json"],
         &["inspect", "odoo.log"],
         &["inspect", "odoo.log", "--json"],
+        &["inspect", "traceback.log", "--details", "--per", "week"],
+        &["inspect", "odoo.log", "traceback.log", "--merge"],
+        &["inspect", "odoo.log", "--level", "error"],
         &["scan", "odoo.log"],
         &["scan", "odoo.log", "--list"],
         &[
@@ -158,7 +161,7 @@ fn the_language_does_not_change_the_masked_log() {
 #[test]
 fn a_mistake_in_arguments_is_explained_with_an_example() {
     let folder = TestFolder::new("mistakes");
-    let cases: [(&[&str], &str); 14] = [
+    let cases: [(&[&str], &str); 17] = [
         (&["clean", "a"], "не вказано --output <ШЛЯХ>"),
         (
             &["scan", "--lst", "a"],
@@ -190,6 +193,18 @@ fn a_mistake_in_arguments_is_explained_with_an_example() {
             "параметр --level пишеться після команди",
         ),
         (&["--top", "scan", "a"], "невідомий параметр --top"),
+        (
+            &["inspect", "a", "--per", "year"],
+            "непридатне значення \"year\" для --per <ПЕРІОД>; можливі: hour, day, week, month",
+        ),
+        (
+            &["inspect", "a", "--sort", "mean"],
+            "непридатне значення \"mean\" для --sort <ПОРЯДОК>; можливі: count, total, p95, max",
+        ),
+        (
+            &["inspect", "a", "--details", "--json"],
+            "--details не поєднується з --json",
+        ),
         (&["mount", "clean", "view", "--bad"], "olc mount --help"),
     ];
     for (arguments, expected) in cases {

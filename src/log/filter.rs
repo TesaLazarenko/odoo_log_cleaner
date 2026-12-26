@@ -28,8 +28,8 @@ pub(crate) struct FilterOptions {
     #[arg(
         long,
         value_name = tr!("ZONE"),
-        help = tr!("Time zone for --since and --until, such as Europe/Kyiv; by default UTC or tz from \
-            olc.toml")
+        help = tr!("Time zone for --since, --until and the report of inspect, such as Europe/Kyiv; by \
+            default UTC or tz from olc.toml")
     )]
     tz: Option<String>,
     #[arg(
@@ -124,22 +124,33 @@ pub(crate) struct Filter {
     topics: Vec<Topic>,
 }
 
+impl FilterOptions {
+    /// Returns the zone from the arguments, from the settings, or UTC.
+    pub(crate) fn zone(&self, configured: Option<&TimeZone>) -> Result<TimeZone> {
+        match &self.tz {
+            Some(name) => time::zone(name),
+            None => Ok(configured.cloned().unwrap_or(TimeZone::UTC)),
+        }
+    }
+}
+
 impl Filter {
-    pub(crate) fn new(options: &FilterOptions, zone: Option<&TimeZone>) -> Result<Self> {
+    /// Makes a filter of a command that uses the zone only for `--since` and `--until`.
+    pub(crate) fn new(options: &FilterOptions, configured: Option<&TimeZone>) -> Result<Self> {
         if options.tz.is_some() && options.since.is_none() && options.until.is_none() {
             let text = tr!("--tz explains the time in --since and --until, but they are not given");
             return Err(Error::Invalid(text.to_owned()));
         }
-        let zone = match &options.tz {
-            Some(name) => time::zone(name)?,
-            None => zone.cloned().unwrap_or(TimeZone::UTC),
-        };
+        Self::in_zone(options, &options.zone(configured)?)
+    }
+
+    pub(crate) fn in_zone(options: &FilterOptions, zone: &TimeZone) -> Result<Self> {
         let now = time::now();
         let moment = |text: &Option<String>, rounding| {
             let Some(text) = text else {
                 return Ok(None);
             };
-            let found = time::moment(text, now, &zone, rounding);
+            let found = time::moment(text, now, zone, rounding);
             found.map(Some).ok_or_else(|| {
                 Error::Invalid(tr!(
                     "unclear time \"{text}\"; examples: \"2026-12-22 16:05\", 16:05, 15m, \

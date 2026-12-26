@@ -40,7 +40,9 @@ cargo install --path .
 ## Використання
 
 ```bash
-olc inspect odoo.log                           # що за лог і що в ньому відбувається
+olc inspect odoo.log                           # помилки, ендпоінти, час запитів і SQL
+olc inspect odoo.log --details --per day       # докладніше, ще й за днями
+olc inspect odoo.log.1 odoo.log --merge        # один звіт із кількох логів
 olc scan odoo.log                              # які секрети є і де, без самих значень
 olc clean odoo.log -o clean.log                # створити замаскований файл
 olc check clean.log                            # перевірити його перед передачею
@@ -84,7 +86,8 @@ olc stream --level error --db shop odoo.log    # помилки однієї б�
 olc stream --only http,payment --grep "webhook" odoo.log
 ```
 
-Без `--tz` час указується в UTC, як у самому лозі.
+Без `--tz` час указується в UTC, як у самому лозі. Для `inspect` це і зона звіту; що означають його числа, сказано в
+[посібнику](docs/USER_GUIDE.md#подивитися-статистику).
 
 Мітка однакова для однакових значень: `[EMAIL:9c1f03ab72de]`. Щоб дізнатися мітку конкретного
 значення, потрібен збережений ключ. Його не можна передавати разом із логом:

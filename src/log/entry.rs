@@ -69,7 +69,7 @@ impl<'a> Entry<'a> {
     }
 
     pub(crate) fn request(&self) -> Option<Request> {
-        let repetitions: [&[u8]; 2] = [b"[REQ] ", b"[RES] "];
+        let repetitions: [&[u8]; 3] = [b"[REQ] ", b"[RES] ", b"[100] "];
         let is_repeated = repetitions
             .iter()
             .any(|mark| self.message.starts_with(mark));
@@ -179,14 +179,18 @@ mod tests {
     const REQUEST: &str = "[IP] - - [22/Dec/2026 16:05:04] \"GET /web HTTP/1.1\" 200 - 1 0.1 0.2";
 
     #[test]
-    fn a_request_written_three_times_is_counted_once() {
+    fn a_request_written_several_times_is_counted_once() {
         let messages = [
+            format!("[100] {REQUEST}"),
             format!("[REQ] {REQUEST}"),
             format!("[RES] {REQUEST}"),
             REQUEST.to_owned(),
         ];
         let is_counted = |message: &String| entry("odoo.http.server", message).request().is_some();
-        assert_eq!(messages.each_ref().map(is_counted), [false, false, true]);
+        assert_eq!(
+            messages.each_ref().map(is_counted),
+            [false, false, false, true]
+        );
     }
 
     #[test]

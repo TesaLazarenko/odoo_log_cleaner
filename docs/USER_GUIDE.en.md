@@ -9,6 +9,7 @@ happens on your computer: the program does not use the network.
 - [Installation](#installation)
 - [Quick start](#quick-start)
 - [Which command to choose](#which-command-to-choose)
+- [See the statistics](#see-the-statistics)
 - [Clean a log to share it](#clean-a-log-to-share-it)
 - [Read a log without creating a file](#read-a-log-without-creating-a-file)
 - [Open a big log as a file](#open-a-big-log-as-a-file)
@@ -104,6 +105,7 @@ The original does not change unless you add `--in-place`.
 | What you need | Command |
 |---|---|
 | Understand the log: period, errors, requests, logins | `olc inspect odoo.log` |
+| Find what is slow and popular, compare days | `olc inspect odoo.log --details --per day` |
 | See which secrets the log has and in which lines | `olc scan odoo.log --list` |
 | Get a masked file | `olc clean odoo.log -o clean.log` |
 | Check the finished file | `olc check clean.log` |
@@ -114,6 +116,76 @@ The original does not change unless you add `--in-place`.
 | Try the rules on an example | `olc rules test` |
 
 `inspect` and `scan` change nothing and do not show the secrets themselves.
+
+## See the statistics
+
+`olc inspect` shows what the log is, which warnings and errors it has and what loads the server. The log
+does not change, and the secrets in the report are masked.
+
+```bash
+olc inspect odoo.log                                  # a short report
+olc inspect odoo.log --details                        # a detailed one
+olc inspect odoo.log --sort total                     # what takes the most time
+olc inspect odoo.log --per day --tz Europe/Kyiv       # requests by day
+olc inspect odoo.log.1 odoo.log --merge --per month   # months from several files
+olc inspect odoo.log --level warning --top 50         # only warnings and errors
+```
+
+A part of the report:
+
+```text
+Requests: 472
+  Response codes: 200 – 304, 303 – 57, 403 – 36, 500 – 33
+  time, s               total   share    mean     P50     P95     P99  longest
+  SQL                   5.752      7%   0.012   0.007   0.038   0.093    0.139
+  Python and other     77.887     93%   0.165   0.033   0.615   2.237    3.564
+  together             83.639    100%   0.177   0.041   0.702   2.271    3.593
+
+Endpoints by the number of requests, time in seconds
+    #  requests  % time    mean     P95  longest
+    1        87      8%   0.074   0.131    1.043  POST /web/dataset/call_kw
+    2        37      8%   0.171   1.615    2.218  GET /web/login
+    …       348     84%  other endpoints: 69
+
+Warnings: 90, types: 20
+     number  first        last
+         12  12-22 16:05  12-22 16:06  website.models.ir_ui_view: Could not find view object …
+         78  … other types: 19
+```
+
+| In the report | What it means |
+|---|---|
+| `P50`, `P95`, `P99` | half of the requests, 95% and 99% of them took no longer than this. `P95` needs 20 requests and `P99` needs 100, otherwise there is `–` |
+| `SQL` | the time of queries to the database, with the network and waiting for locks |
+| `Python and other` | the rest of the request: the code of Odoo, but also waiting for other services and making PDF files |
+| `% time` | which part of the whole time the endpoint took. It may be rare but the heaviest |
+| `{…}` in a name | a variable part of the address: a number, a code or the name of a file |
+| `#model.method` in a name | a call of a method, as Odoo 19–20 writes it |
+| `~` next to a period | the records cover only a part of this period, so do not compare it with others |
+| `… without records: 3` | the log has no records for three periods in a row |
+
+| Option | What it does |
+|---|---|
+| `--per` | adds tables of requests by periods: `hour`, `day`, `week`, `month` |
+| `--sort` | the order of endpoints: `count` is their number (default), `total` is the whole time, `p95`, `max` is the longest request |
+| `--endpoint` | only the requests of one endpoint; take the name from the table: `'GET /my/orders/{…}'` |
+| `--details` | also P50, P99, SQL, the slowest requests and the loggers |
+| `--merge` | one report of all the given files; their order does not matter |
+| `--top` | how many lines to show in every table, except the periods; 10 by default |
+| `--tz` | the zone of the whole report; UTC by default |
+
+- The [filters](#select-the-records-you-need) work here too: all numbers are only about the selected records.
+- **The time of a record is the end of the request.** A request belongs to the hour or the day of its end.
+- **An error in a button or a form has the code 200.** It is in the table of errors, not among the codes.
+- **WebSocket connections** (code 101) are counted separately: their time is that of an open tab.
+- With `--log-level=warn` and higher Odoo does not write the lines of requests, so they have no statistics.
+
+**What a log cannot tell:** how long a request waited for a free process, how much time nginx and the
+network to the user took, how long a request ran that Odoo stopped by `limit_time_real`, which SQL query is
+slow without `debug_sql`, and which user made the request.
+
+**Before you share the report,** look through it. If your own module puts a name or a short password into the
+path of an address, the program may not recognise it.
 
 ## Clean a log to share it
 
@@ -298,7 +370,7 @@ olc stream --only http,payment --grep "webhook" odoo.log
 | Option | What it keeps |
 |---|---|
 | `--since`, `--until` | records by time: `"2026-12-22 16:05"`, `16:05` (today), `15m`, `2h`, `3d` ago |
-| `--tz` | the zone for `--since` and `--until`: `Europe/Kyiv`, `Europe/Warsaw`; UTC by default |
+| `--tz` | the zone for `--since`, `--until` and the report of `inspect`: `Europe/Kyiv`, `Europe/Warsaw`; UTC by default |
 | `--level` | this level and more serious ones: `debug`, `info`, `warning`, `error`, `critical` |
 | `--db` | records of these databases |
 | `--logger` | records of these loggers and their parts: `odoo.addons.sale` |
@@ -376,7 +448,7 @@ folder.`
 
 ```toml
 mode = "label"                       # the default mode
-tz = "Europe/Kyiv"                   # the time zone for --since and --until
+tz = "Europe/Kyiv"                   # zone for --since, --until and inspect
 disable = ["ip"]                     # do not mask this kind
 allow = ["support@company.example"]  # do not mask these values
 
@@ -440,6 +512,19 @@ olc clean odoo.log.1 -o clean.log --force &&
 
 `inspect`, `scan` and `check` with `--json` print the result for other programs. `scan --list` and
 `check --list` show every finding with its line, not only the summary.
+
+`inspect --json` is always whole and in English: an object for every file, or one for all with `--merge`. The
+times of requests are in seconds, and a missing value is `null`. Dates are in UTC; only the start of a period
+has the offset of the zone.
+
+| Key | What it has |
+|---|---|
+| `requests` | the number of requests and their time: `all`, `sql`, `python` |
+| `routes` | the endpoints in the order of `--sort`, up to `--top` |
+| `slowest` | the slowest requests |
+| `problems` | the types of errors and of warnings, up to `--top` of each; `error_types` and `warning_types` tell how many there are |
+| `by_database` | the databases; `"database": null` stands for the records without one |
+| `periods` | the periods with `--per`, otherwise `null`; `is_complete` is `false` where the report has `~` |
 
 ## If something is wrong
 

@@ -1,67 +1,229 @@
 //! Statistics of a log.
 
+use std::borrow::Borrow;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
-use std::io::Write;
 
-use serde_json::{Value, json};
+use clap::ValueEnum;
 
-use crate::commands::grouped;
-use crate::error::Result;
-use crate::language::{Language, tr};
-use crate::log::access::Request;
+use super::problems::{ProblemType, signature};
+use super::timing::{Lengths, Timing};
+use crate::language::Language;
+use crate::log::access::{Request, Spent};
 use crate::log::entry::{Entry, Topic};
-use crate::log::record::{Format, Layout, Records};
-use crate::reading::source::Source;
+use crate::log::period::Calendar;
+use crate::log::record::{Layout, Records};
+use crate::log::time::timestamp;
 
-const MOST_NAMES: usize = 100_000;
+pub(super) const MOST_NAMES: usize = 100_000;
+const MINUTE: usize = "2026-12-22 16:05".len();
 
-type Counts = BTreeMap<String, u64>;
-
-#[derive(Default)]
-struct Route {
-    count: u64,
-    timed: u64,
-    seconds: f64,
-    longest: Option<f64>,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Order {
+    #[default]
+    Count,
+    Total,
+    P95,
+    Max,
 }
 
-impl Route {
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "a mean for the report needs no exact count"
-    )]
-    fn mean(&self) -> Option<f64> {
-        (self.timed > 0).then(|| self.seconds / self.timed as f64)
+/// What to gather.
+#[derive(Clone, Default)]
+pub(super) struct Setup {
+    pub(super) language: Language,
+    pub(super) slowest: usize,
+    pub(super) endpoint: Option<String>,
+    pub(super) calendar: Option<Calendar>,
+}
+
+/// Values by names; new names over the limit are not remembered.
+pub(super) struct Names<Name, Value> {
+    pub(super) known: BTreeMap<Name, Value>,
+    pub(super) is_full: bool,
+}
+
+pub(super) type Counts = Names<String, u64>;
+
+impl<Name, Value> Default for Names<Name, Value> {
+    fn default() -> Self {
+        Self {
+            known: BTreeMap::new(),
+            is_full: false,
+        }
+    }
+}
+
+impl<Name: Ord, Value: Default> Names<Name, Value> {
+    fn change<Key>(&mut self, name: &Key, change: impl FnOnce(&mut Value))
+    where
+        Name: Borrow<Key>,
+        Key: Ord + ToOwned<Owned = Name> + ?Sized,
+    {
+        if let Some(value) = self.known.get_mut(name) {
+            change(value);
+        } else if self.known.len() < MOST_NAMES {
+            change(self.known.entry(name.to_owned()).or_default());
+        } else {
+            self.is_full = true;
+        }
+    }
+
+    fn merge(&mut self, other: Self, combine: impl Fn(&mut Value, Value)) {
+        self.is_full |= other.is_full;
+        for (name, new) in other.known {
+            if let Some(value) = self.known.get_mut(&name) {
+                combine(value, new);
+            } else if self.known.len() < MOST_NAMES {
+                self.known.insert(name, new);
+            } else {
+                self.is_full = true;
+            }
+        }
+    }
+}
+
+/// The first and the last date of the records.
+#[derive(Default)]
+pub(super) struct Span {
+    pub(super) first: String,
+    pub(super) last: String,
+}
+
+impl Span {
+    fn add(&mut self, stamp: &str) {
+        if self.first.is_empty() || *stamp < *self.first {
+            stamp.clone_into(&mut self.first);
+        }
+        if *stamp > *self.last {
+            stamp.clone_into(&mut self.last);
+        }
+    }
+
+    fn merge(&mut self, other: &Self) {
+        if !other.first.is_empty() {
+            self.add(&other.first);
+            self.add(&other.last);
+        }
+    }
+}
+
+/// The records of a database or of a period.
+#[derive(Default)]
+pub(super) struct Group {
+    pub(super) records: u64,
+    pub(super) requests: Timing,
+    pub(super) warnings: u64,
+    pub(super) errors: u64,
+    pub(super) span: Span,
+}
+
+impl Group {
+    fn add(&mut self, entry: &Entry<'_>, request: Option<&Request>) {
+        self.records += 1;
+        self.span.add(&entry.stamp);
+        self.warnings += u64::from(is_warning(&entry.level));
+        self.errors += u64::from(is_error(&entry.level));
+        if let Some(request) = request {
+            self.requests.add(request.spent);
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.records += other.records;
+        self.requests.merge(other.requests);
+        self.warnings += other.warnings;
+        self.errors += other.errors;
+        self.span.merge(&other.span);
     }
 }
 
 #[derive(Default)]
+pub(super) struct Endpoint {
+    pub(super) requests: Timing,
+    pub(super) by_period: BTreeMap<i64, u64>,
+}
+
+impl Endpoint {
+    fn merge(&mut self, other: Self) {
+        self.requests.merge(other.requests);
+        for (period, count) in other.by_period {
+            *self.by_period.entry(period).or_default() += count;
+        }
+    }
+
+    /// Returns what the endpoints are ordered by.
+    fn weight(&self, order: Order) -> Option<u64> {
+        match order {
+            Order::Count => Some(self.requests.count),
+            Order::Total => self.requests.lengths.total(),
+            Order::P95 => self.requests.lengths.percentile(95),
+            Order::Max => self.requests.lengths.longest(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Problem {
+    pub(super) count: u64,
+    pub(super) span: Span,
+}
+
+impl Problem {
+    fn merge(&mut self, other: &Self) {
+        self.count += other.count;
+        self.span.merge(&other.span);
+    }
+}
+
+pub(super) type Problems = Names<ProblemType, Problem>;
+
+/// A slow request; the slowest and the earliest one is the least.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Slow {
+    pub(super) total: Reverse<u32>,
+    pub(super) stamp: String,
+    pub(super) endpoint: String,
+    pub(super) spent: Spent,
+}
+
+pub(super) struct Period<'a> {
+    pub(super) start: i64,
+    pub(super) group: &'a Group,
+    pub(super) is_complete: bool,
+    pub(super) missing_before: u64,
+}
+
+#[derive(Default)]
 pub(super) struct Stats {
-    language: Language,
-    records: u64,
-    first: String,
-    last: String,
-    processes: Counts,
-    databases: Counts,
-    levels: Counts,
-    loggers: Counts,
-    topics: Counts,
-    errors: Counts,
-    statuses: Counts,
-    routes: BTreeMap<String, Route>,
-    slowest: Vec<(f64, String)>,
-    slowest_kept: usize,
-    logins: Counts,
-    has_requests_of_odoo_20: bool,
-    has_requests_before_odoo_20: bool,
+    pub(super) setup: Setup,
+    pub(super) records: u64,
+    pub(super) span: Span,
+    pub(super) processes: Counts,
+    pub(super) levels: Counts,
+    pub(super) loggers: Counts,
+    pub(super) topics: Counts,
+    pub(super) logins: Counts,
+    pub(super) statuses: Counts,
+    pub(super) requests: Timing,
+    pub(super) sql: Lengths,
+    pub(super) python: Lengths,
+    pub(super) connections: u64,
+    pub(super) endpoints: Names<String, Endpoint>,
+    pub(super) slowest: Vec<Slow>,
+    pub(super) databases: Names<String, Group>,
+    pub(super) without_database: Group,
+    pub(super) errors: Problems,
+    pub(super) warnings: Problems,
+    pub(super) has_requests_of_odoo_20: bool,
+    pub(super) has_requests_before_odoo_20: bool,
+    periods: BTreeMap<i64, Group>,
+    last_minute: (String, Option<i64>),
 }
 
 impl Stats {
-    pub(super) fn new(slowest_kept: usize, language: Language) -> Self {
+    pub(super) fn new(setup: &Setup) -> Self {
         Self {
-            language,
-            slowest_kept,
+            setup: setup.clone(),
             ..Self::default()
         }
     }
@@ -75,419 +237,236 @@ impl Stats {
     }
 
     fn add(&mut self, entry: &Entry<'_>) {
+        let request = entry.request();
+        if let Some(wanted) = &self.setup.endpoint
+            && request
+                .as_ref()
+                .is_none_or(|found| found.endpoint != *wanted)
+        {
+            return;
+        }
         self.records += 1;
-        if self.first.is_empty() || *entry.stamp < *self.first {
-            entry.stamp.as_ref().clone_into(&mut self.first);
+        self.span.add(&entry.stamp);
+        for (counts, name) in [
+            (&mut self.processes, &entry.pid),
+            (&mut self.levels, &entry.level),
+            (&mut self.loggers, &entry.logger),
+        ] {
+            count(counts, name);
         }
-        if *entry.stamp > *self.last {
-            entry.stamp.as_ref().clone_into(&mut self.last);
-        }
-        count(&mut self.processes, &entry.pid);
-        if entry.database != "?" {
-            count(&mut self.databases, &entry.database);
-        }
-        count(&mut self.levels, &entry.level);
-        count(&mut self.loggers, &entry.logger);
         self.has_requests_before_odoo_20 |= entry.logger == "werkzeug";
         self.has_requests_of_odoo_20 |= entry.logger == "odoo.http.server";
         for topic in Topic::ALL {
-            if topic.matches(entry) {
-                count(&mut self.topics, topic.title(self.language));
+            let is_found = match topic {
+                Topic::Http => request.is_some(),
+                _ => topic.matches(entry),
+            };
+            if is_found {
+                count(&mut self.topics, topic.title(self.setup.language));
             }
-        }
-        if let Some(request) = entry.request() {
-            self.add_request(&request);
-        }
-        if matches!(entry.level.as_ref(), "ERROR" | "CRITICAL") {
-            count(&mut self.errors, &signature(&entry.message, self.language));
         }
         if entry.message.starts_with(b"Login successful") {
             count(&mut self.logins, "successful");
         } else if entry.message.starts_with(b"Login failed") {
             count(&mut self.logins, "failed");
         }
-    }
-
-    fn add_request(&mut self, request: &Request) {
-        count(&mut self.statuses, &request.status);
-        let name = format!("{} {}", request.method, request.route);
-        if let Some(seconds) = request.seconds {
-            self.slowest.push((seconds, name.clone()));
-            if self.slowest.len() > self.slowest_kept.saturating_mul(4) {
-                self.trim_slowest();
-            }
+        self.add_problem(entry);
+        if let Some(request) = &request {
+            count(&mut self.statuses, &request.status);
+            self.connections += u64::from(request.is_connection());
         }
-        let route = Route {
-            count: 1,
-            timed: u64::from(request.seconds.is_some()),
-            seconds: request.seconds.unwrap_or_default(),
-            longest: request.seconds,
-        };
-        self.add_route(name, &route);
+        let request = request.filter(|request| !request.is_connection());
+        let period = self.period_of(&entry.stamp);
+        if let Some(request) = &request {
+            self.add_request(request, &entry.stamp, period);
+        }
+        if let Some(period) = period {
+            let group = self.periods.entry(period).or_default();
+            group.add(entry, request.as_ref());
+        }
+        match &*entry.database {
+            "" | "?" | "None" => self.without_database.add(entry, request.as_ref()),
+            name => self
+                .databases
+                .change(name, |group| group.add(entry, request.as_ref())),
+        }
     }
 
-    fn add_route(&mut self, name: String, new: &Route) {
-        if !self.routes.contains_key(&name) && self.routes.len() >= MOST_NAMES {
+    fn add_problem(&mut self, entry: &Entry<'_>) {
+        let problems = if is_error(&entry.level) {
+            &mut self.errors
+        } else if is_warning(&entry.level) {
+            &mut self.warnings
+        } else {
             return;
+        };
+        let kind = ProblemType {
+            logger: entry.logger.clone().into_owned(),
+            text: signature(&entry.message, self.setup.language),
+            level: entry.level.clone().into_owned(),
+        };
+        problems.change(&kind, |problem| {
+            problem.count += 1;
+            problem.span.add(&entry.stamp);
+        });
+    }
+
+    fn add_request(&mut self, request: &Request, stamp: &str, period: Option<i64>) {
+        self.requests.add(request.spent);
+        self.endpoints
+            .change(request.endpoint.as_str(), |endpoint| {
+                endpoint.requests.add(request.spent);
+                if let Some(period) = period {
+                    *endpoint.by_period.entry(period).or_default() += 1;
+                }
+            });
+        let Some(spent) = request.spent else {
+            return;
+        };
+        self.sql.add(spent.sql);
+        self.python.add(spent.python);
+        self.slowest.push(Slow {
+            total: Reverse(spent.total()),
+            stamp: stamp.to_owned(),
+            endpoint: request.endpoint.clone(),
+            spent,
+        });
+        if self.slowest.len() > self.setup.slowest.saturating_mul(4) {
+            self.trim_slowest();
         }
-        let route = self.routes.entry(name).or_default();
-        route.count += new.count;
-        route.timed += new.timed;
-        route.seconds += new.seconds;
-        route.longest = [route.longest, new.longest]
-            .into_iter()
-            .flatten()
-            .reduce(f64::max);
+    }
+
+    /// Finds the period; the borders of all periods are at the start of a minute.
+    fn period_of(&mut self, stamp: &str) -> Option<i64> {
+        let calendar = self.setup.calendar.as_ref()?;
+        let minute = stamp.get(..MINUTE)?;
+        if self.last_minute.0 != minute {
+            let start = timestamp(stamp).and_then(|moment| calendar.start(moment));
+            self.last_minute = (minute.to_owned(), start);
+        }
+        self.last_minute.1
     }
 
     fn trim_slowest(&mut self) {
-        self.slowest.sort_by(|one, two| two.0.total_cmp(&one.0));
-        self.slowest.truncate(self.slowest_kept);
+        self.slowest.sort_unstable();
+        self.slowest.truncate(self.setup.slowest);
     }
 
     pub(super) fn merge(&mut self, other: Self) {
         self.records += other.records;
-        if self.first.is_empty() || (!other.first.is_empty() && other.first < self.first) {
-            self.first = other.first;
-        }
-        self.last = self.last.clone().max(other.last);
-        let pairs = [
+        self.span.merge(&other.span);
+        for (own, new) in [
             (&mut self.processes, other.processes),
-            (&mut self.databases, other.databases),
             (&mut self.levels, other.levels),
             (&mut self.loggers, other.loggers),
             (&mut self.topics, other.topics),
-            (&mut self.errors, other.errors),
-            (&mut self.statuses, other.statuses),
             (&mut self.logins, other.logins),
-        ];
-        for (own, new) in pairs {
-            for (name, number) in new {
-                add(own, &name, number);
-            }
+            (&mut self.statuses, other.statuses),
+        ] {
+            own.merge(new, |count, new| *count += new);
         }
-        for (name, new) in other.routes {
-            self.add_route(name, &new);
-        }
+        self.requests.merge(other.requests);
+        self.sql.merge(other.sql);
+        self.python.merge(other.python);
+        self.connections += other.connections;
+        self.endpoints.merge(other.endpoints, Endpoint::merge);
         self.slowest.extend(other.slowest);
         self.trim_slowest();
+        self.databases.merge(other.databases, Group::merge);
+        self.without_database.merge(other.without_database);
+        self.errors.merge(other.errors, |own, new| own.merge(&new));
+        self.warnings
+            .merge(other.warnings, |own, new| own.merge(&new));
         self.has_requests_of_odoo_20 |= other.has_requests_of_odoo_20;
         self.has_requests_before_odoo_20 |= other.has_requests_before_odoo_20;
+        for (period, group) in other.periods {
+            self.periods.entry(period).or_default().merge(group);
+        }
     }
 
-    fn describe_format(&self, layout: Layout) -> String {
-        let language = self.language;
-        let name = match (
-            layout.format,
-            self.has_requests_before_odoo_20,
-            self.has_requests_of_odoo_20,
-        ) {
-            (Format::Plain, ..) => tr!(for language, "plain text, no records of Odoo are found"),
-            (Format::Json, ..) => tr!(for language, "JSON log of Odoo 20"),
-            (Format::Text, true, false) => {
-                tr!(for language, "text log of Odoo 17–19")
-            }
-            (Format::Text, false, true) => {
-                tr!(for language, "text log of Odoo 20")
-            }
-            (Format::Text, true, true) => {
-                tr!(for language, "text logs of different versions of Odoo")
-            }
-            (Format::Text, false, false) => {
-                tr!(for language, "text log of Odoo, the version is unknown: there are no requests")
+    pub(super) fn top_endpoints(&self, order: Order, top: usize) -> Vec<(&String, &Endpoint)> {
+        let mut endpoints: Vec<_> = self.endpoints.known.iter().collect();
+        endpoints.sort_by_cached_key(|(_, endpoint)| Reverse(endpoint.weight(order)));
+        endpoints.truncate(top);
+        endpoints
+    }
+
+    pub(super) fn top_databases(&self, top: usize) -> Vec<(&String, &Group)> {
+        largest(&self.databases, top, |group| group.records)
+    }
+
+    /// Returns the periods with records and tells what the records do not cover.
+    pub(super) fn periods(&self) -> Vec<Period<'_>> {
+        let Some(calendar) = &self.setup.calendar else {
+            return Vec::new();
+        };
+        let starts: Vec<i64> = self.periods.keys().copied().collect();
+        let gap = |one: Option<&i64>, other: Option<&i64>| {
+            one.zip(other)
+                .map(|(one, other)| calendar.between(*one, *other))
+        };
+        let period = |(index, (start, group)): (usize, (&i64, _))| {
+            let group: &Group = group;
+            let previous = index.checked_sub(1).and_then(|index| starts.get(index));
+            let before = gap(previous, Some(start));
+            let after = gap(Some(start), starts.get(index + 1));
+            let (first, last) = (timestamp(&group.span.first), timestamp(&group.span.last));
+            let is_whole_before = before == Some(0)
+                || first.is_none_or(|first| calendar.has_whole_start(*start, first));
+            let is_whole_after =
+                after == Some(0) || last.is_none_or(|last| calendar.has_whole_end(*start, last));
+            Period {
+                start: *start,
+                group,
+                is_complete: is_whole_before && is_whole_after,
+                missing_before: before.unwrap_or_default(),
             }
         };
-        match layout.prefix.title(language) {
-            Some(prefix) => format!("{name}, {prefix}"),
-            None => name.to_owned(),
-        }
-    }
-
-    pub(super) fn print(&self, source: &Source, top: usize, output: &mut dyn Write) -> Result<()> {
-        let megabytes = source.size_at_opening().div_ceil(1 << 20);
-        writeln!(output, "{}", source.path.display())?;
-        let mut row = |label: &str, value: &str| writeln!(output, "  {label:<10} {value}");
-        row(tr!("Format:"), &self.describe_format(source.layout))?;
-        let (size, count) = (grouped(megabytes), grouped(self.records));
-        row(
-            tr!("Size:"),
-            &tr!("{size} MiB, records: {count}", size, count),
-        )?;
-        if self.records == 0 {
-            return Ok(());
-        }
-        row(tr!("Period:"), &format!("{} – {}", self.first, self.last))?;
-        row(tr!("Databases:"), &names(&self.databases, top))?;
-        row(tr!("Processes:"), &self.processes.len().to_string())?;
-        if !self.logins.is_empty() {
-            let number = |name: &str| grouped(self.logins.get(name).copied().unwrap_or_default());
-            let (good, bad) = (number("successful"), number("failed"));
-            let text = tr!("successful {good}, failed {bad}", good, bad);
-            row(tr!("Logins:"), &text)?;
-        }
-        table(output, tr!("Levels"), &self.levels, usize::MAX)?;
-        table(output, tr!("Content"), &self.topics, usize::MAX)?;
-        table(output, tr!("Loggers"), &self.loggers, top)?;
-        table(output, tr!("Errors"), &self.errors, top)?;
-        table(output, tr!("Response codes"), &self.statuses, usize::MAX)?;
-        self.print_routes(top, output)
-    }
-
-    fn print_routes(&self, top: usize, output: &mut dyn Write) -> Result<()> {
-        if self.routes.is_empty() {
-            return Ok(());
-        }
-        writeln!(output, "{}", tr!("\nMost frequent requests"))?;
-        writeln!(
-            output,
-            "  {:>12} {:>10} {:>10}",
-            tr!("count"),
-            tr!("mean, s"),
-            tr!("longest")
-        )?;
-        for (name, route) in self.top_routes(top) {
-            let shown = |seconds: Option<f64>| {
-                seconds.map_or_else(|| "–".to_owned(), |seconds| format!("{seconds:.3}"))
-            };
-            let (count, mean) = (grouped(route.count), shown(route.mean()));
-            let longest = shown(route.longest);
-            let name = printable(name);
-            writeln!(output, "  {count:>12} {mean:>10} {longest:>10}  {name}")?;
-        }
-        if self.slowest.is_empty() {
-            return Ok(());
-        }
-        writeln!(output, "{}", tr!("\nSlowest requests, s"))?;
-        for (seconds, name) in self.slowest.iter().take(top) {
-            writeln!(output, "  {seconds:>12.3}  {}", printable(name))?;
-        }
-        Ok(())
-    }
-
-    fn top_routes(&self, top: usize) -> Vec<(&String, &Route)> {
-        let mut routes: Vec<_> = self.routes.iter().collect();
-        routes.sort_by_key(|(_, route)| Reverse(route.count));
-        routes.truncate(top);
-        routes
-    }
-
-    pub(super) fn to_json(&self, source: &Source, top: usize) -> Value {
-        let routes: Vec<Value> = self
-            .top_routes(top)
-            .into_iter()
-            .map(|(name, route)| {
-                json!({
-                    "route": name,
-                    "count": route.count,
-                    "mean_seconds": route.mean(),
-                    "max_seconds": route.longest,
-                })
-            })
-            .collect();
-        let slowest = self.slowest.iter().take(top);
-        json!({
-            "file": source.path.display().to_string(),
-            "format": self.describe_format(source.layout),
-            "bytes": source.size_at_opening(),
-            "records": self.records,
-            "first": self.first,
-            "last": self.last,
-            "databases": self.databases,
-            "processes": self.processes.len(),
-            "logins": self.logins,
-            "levels": self.levels,
-            "topics": self.topics,
-            "loggers": largest(&self.loggers, top).into_iter().collect::<BTreeMap<_, _>>(),
-            "errors": largest(&self.errors, top).into_iter().collect::<BTreeMap<_, _>>(),
-            "statuses": self.statuses,
-            "routes": routes,
-            "slowest": slowest
-                .map(|(seconds, name)| json!({"route": name, "seconds": seconds}))
-                .collect::<Vec<_>>(),
-        })
+        self.periods.iter().enumerate().map(period).collect()
     }
 }
 
-fn count(counts: &mut Counts, name: &str) {
-    add(counts, name, 1);
-}
-
-fn add(counts: &mut Counts, name: &str, number: u64) {
-    if let Some(known) = counts.get_mut(name) {
-        *known += number;
-    } else if counts.len() < MOST_NAMES {
-        counts.insert(name.to_owned(), number);
-    }
-}
-
-fn largest(counts: &Counts, top: usize) -> Vec<(&String, u64)> {
-    let mut rows: Vec<_> = counts
-        .iter()
-        .map(|(name, number)| (name, *number))
-        .collect();
-    rows.sort_by_key(|(_, number)| Reverse(*number));
+/// Returns the names with the biggest numbers; equal ones are in the order of the names.
+pub(super) fn largest<Name, Value>(
+    names: &Names<Name, Value>,
+    top: usize,
+    number: impl Fn(&Value) -> u64,
+) -> Vec<(&Name, &Value)> {
+    let mut rows: Vec<_> = names.known.iter().collect();
+    rows.sort_by_key(|(_, value)| Reverse(number(value)));
     rows.truncate(top);
     rows
 }
 
-fn names(counts: &Counts, top: usize) -> String {
-    let rows = largest(counts, top);
-    let names: Vec<String> = rows.iter().map(|(name, _)| printable(name)).collect();
-    if names.is_empty() {
-        tr!("not given").to_owned()
-    } else {
-        names.join(", ")
-    }
+fn is_error(level: &str) -> bool {
+    matches!(level, "ERROR" | "CRITICAL")
 }
 
-/// Drops the codes with which a log could control the terminal.
-fn printable(name: &str) -> String {
-    name.chars().filter(|letter| !letter.is_control()).collect()
+fn is_warning(level: &str) -> bool {
+    level == "WARNING"
 }
 
-fn table(output: &mut dyn Write, title: &str, counts: &Counts, top: usize) -> Result<()> {
-    if counts.is_empty() {
-        return Ok(());
-    }
-    writeln!(output, "\n{title}")?;
-    for (name, number) in largest(counts, top) {
-        writeln!(output, "  {:>12}  {}", grouped(number), printable(name))?;
-    }
-    if counts.len() > top {
-        let rest = grouped((counts.len() - top) as u64);
-        writeln!(output, "  {:>12}  {}", "…", tr!("{rest} more", rest))?;
-    }
-    Ok(())
-}
-
-/// Describes an error so that its repetitions look the same.
-fn signature(message: &[u8], language: Language) -> String {
-    let text = String::from_utf8_lossy(message);
-    let first = text.lines().next().unwrap_or_default().trim();
-    if !text.contains("Traceback (most recent call last)") {
-        return without_numbers(first);
-    }
-    let is_exception = |line: &&str| {
-        let name = line.split([':', ' ']).next().unwrap_or_default();
-        let is_name = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_');
-        line.starts_with(|first: char| first.is_ascii_alphabetic())
-            && name.bytes().all(is_name)
-            && name
-                .rsplit('.')
-                .next()
-                .is_some_and(|last| last.starts_with(|first: char| first.is_ascii_uppercase()))
-    };
-    let exception = text
-        .lines()
-        .rev()
-        .filter(|line| !line.trim().is_empty())
-        .find(is_exception);
-    let kind = exception
-        .and_then(|line| line.split(':').next())
-        .unwrap_or(first)
-        .trim();
-    let place = text
-        .lines()
-        .rev()
-        .find_map(|line| line.trim().strip_prefix("File \""));
-    let Some(place) = place else {
-        return without_numbers(kind);
-    };
-    let file = place.split('"').next().unwrap_or_default();
-    let name: Vec<&str> = file.rsplit('/').take(3).collect();
-    let function = place.rsplit(", in ").next().unwrap_or_default();
-    let name: Vec<&str> = name.into_iter().rev().collect();
-    let place = name.join("/");
-    without_numbers(&tr!(for language, "{kind} in {place} ({function})", kind, place, function))
-}
-
-fn without_numbers(text: &str) -> String {
-    let mut result = String::new();
-    let mut previous = ' ';
-    let mut is_in_number = false;
-    for character in text.chars().take(120) {
-        let is_digit = character.is_ascii_digit();
-        if is_digit && is_in_number {
-            continue;
-        }
-        is_in_number = is_digit && !previous.is_alphanumeric();
-        result.push(if is_in_number { 'N' } else { character });
-        previous = character;
-    }
-    result
+fn count(counts: &mut Counts, name: &str) {
+    counts.change(name, |count| *count += 1);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::log::prefix::Prefix;
+    use crate::log::period::Step;
+    use crate::log::time::zone;
 
-    #[test]
-    fn repeated_errors_have_one_signature() {
-        let error = |number: u32| {
-            format!(
-                "Boom {number}\nTraceback (most recent call last):\n  File \"/a/b/sale/order.py\", \
-                line {number}, in confirm\n    raise UserError(x)\nodoo.exceptions.UserError: No {number}\n"
-            )
+    fn text(records: &[(&str, &str, &str)]) -> Vec<u8> {
+        let line = |(time, level, message): &(&str, &str, &str)| {
+            format!("2026-12-{time},000 1 {level} shop odoo.x: {message}\n")
         };
-        let expected = "odoo.exceptions.UserError in b/sale/order.py (confirm)";
-        assert_eq!(signature(error(1).as_bytes(), Language::ENGLISH), expected);
-        assert_eq!(signature(error(22).as_bytes(), Language::ENGLISH), expected);
-        for (text, expected) in [
-            ("Order 15 failed for v25", "Order N failed for v25"),
-            ("failed ORIGIN2 now", "failed ORIGIN2 now"),
-        ] {
-            assert_eq!(without_numbers(text), expected);
-        }
+        records.iter().map(line).collect::<String>().into_bytes()
     }
 
-    #[test]
-    fn names_over_the_limit_are_not_remembered() {
-        let full = |first: usize| {
-            let names = first..first + MOST_NAMES;
-            names.map(|number| (number.to_string(), 1)).collect()
-        };
-        let mut stats = Stats::new(10, Language::ENGLISH);
-        stats.errors = full(0);
-        let mut other = Stats::new(10, Language::ENGLISH);
-        other.errors = full(1);
-        stats.merge(other);
-        assert_eq!(stats.errors.len(), MOST_NAMES);
-        assert_eq!((stats.errors["0"], stats.errors["1"]), (1, 2));
-    }
-
-    #[test]
-    fn requests_without_duration_do_not_change_the_mean() {
-        let request = |seconds| Request {
-            method: "GET".into(),
-            route: "/web".into(),
-            status: "200".into(),
-            seconds,
-        };
-        let mut stats = Stats::new(10, Language::ENGLISH);
-        stats.add_request(&request(Some(2.0)));
-        stats.add_request(&request(None));
-        let route = &stats.routes["GET /web"];
-        assert_eq!((route.count, route.timed), (2, 1));
-        assert_eq!(route.mean().map(f64::to_bits), Some(2.0_f64.to_bits()));
-        assert_eq!(stats.slowest.len(), 1);
-    }
-
-    #[test]
-    fn a_route_without_durations_has_no_mean() {
-        let mut stats = Stats::new(10, Language::ENGLISH);
-        stats.add_request(&Request {
-            method: "GET".into(),
-            route: "/web".into(),
-            status: "200".into(),
-            seconds: None,
-        });
-        let mut shown = Vec::new();
-        stats.print_routes(10, &mut shown).unwrap();
-        let shown = String::from_utf8(shown).unwrap();
-        let row = shown.lines().last().unwrap();
-        let row: Vec<&str> = row.split_whitespace().collect();
-        assert_eq!(row, ["1", "–", "–", "GET", "/web"]);
+    fn stats(setup: &Setup, text: &[u8]) -> Stats {
+        let mut stats = Stats::new(setup);
+        stats.read(text, Layout::detect(text));
+        stats
     }
 
     #[test]
@@ -498,63 +477,80 @@ mod tests {
     }
 
     #[test]
-    fn json_keeps_the_names_of_formats() {
-        let mut stats = Stats::new(1, Language::default());
-        let text = Layout {
-            format: Format::Text,
-            prefix: Prefix::None,
+    fn names_over_the_limit_are_not_remembered() {
+        let full = |first: usize| {
+            let names = first..first + MOST_NAMES;
+            Counts {
+                known: names.map(|number| (number.to_string(), 1)).collect(),
+                is_full: false,
+            }
         };
-        for (before_odoo_20, odoo_20, expected) in [
-            (true, false, "text log of Odoo 17–19"),
-            (false, true, "text log of Odoo 20"),
-            (true, true, "text logs of different versions of Odoo"),
-            (
-                false,
-                false,
-                "text log of Odoo, the version is unknown: there are no requests",
-            ),
-        ] {
-            stats.has_requests_before_odoo_20 = before_odoo_20;
-            stats.has_requests_of_odoo_20 = odoo_20;
-            assert_eq!(stats.describe_format(text), expected);
-        }
-        for (format, prefix, expected) in [
-            (
-                Format::Plain,
-                Prefix::None,
-                "plain text, no records of Odoo are found",
-            ),
-            (Format::Json, Prefix::None, "JSON log of Odoo 20"),
-            (
-                Format::Json,
-                Prefix::Compose,
-                "JSON log of Odoo 20, output of docker compose",
-            ),
-            (
-                Format::Json,
-                Prefix::Time,
-                "JSON log of Odoo 20, output of Docker with time",
-            ),
-            (
-                Format::Json,
-                Prefix::Journal,
-                "JSON log of Odoo 20, output of journald",
-            ),
-            (
-                Format::Json,
-                Prefix::DockerJson,
-                "JSON log of Odoo 20, Docker json-file",
-            ),
-        ] {
-            assert_eq!(stats.describe_format(Layout { format, prefix }), expected);
-        }
+        let mut counts = full(0);
+        counts.merge(full(0), |own, new| *own += new);
+        assert_eq!((counts.known["0"], counts.is_full), (2, false));
+        counts.merge(full(1), |own, new| *own += new);
+        assert_eq!((counts.known.len(), counts.is_full), (MOST_NAMES, true));
+        assert_eq!((counts.known["0"], counts.known["1"]), (2, 3));
     }
 
     #[test]
-    fn json_keeps_the_form_of_errors() {
-        let error =
-            b"Traceback (most recent call last):\n  File \"/a/b.py\", line 1, in run\nKeyError: 1";
-        let found = signature(error, Language::default());
-        assert_eq!(found, "KeyError in /a/b.py (run)");
+    fn periods_know_what_the_records_do_not_cover() {
+        let setup = Setup {
+            calendar: Some(Calendar {
+                step: Step::Day,
+                zone: zone("UTC").unwrap(),
+            }),
+            ..Setup::default()
+        };
+        let text = text(&[
+            ("01 12:00:00", "ERROR", "a"),
+            ("01 23:00:00", "INFO", "a"),
+            ("02 12:00:00", "WARNING", "a"),
+            ("06 00:30:00", "INFO", "a"),
+            ("06 23:30:00", "INFO", "a"),
+        ]);
+        let stats = stats(&setup, &text);
+        let found: Vec<_> = stats
+            .periods()
+            .iter()
+            .map(|period| {
+                let group = period.group;
+                (
+                    period.is_complete,
+                    period.missing_before,
+                    group.records,
+                    group.errors,
+                )
+            })
+            .collect();
+        assert_eq!(found, [(false, 0, 2, 1), (false, 0, 1, 0), (true, 3, 2, 0)]);
+    }
+
+    #[test]
+    fn the_order_of_parts_does_not_matter() {
+        let setup = Setup {
+            slowest: 2,
+            ..Setup::default()
+        };
+        let request = |time: &str, spent: &str| {
+            let message = format!("x - - [d] \"GET /a HTTP/1.1\" 200 - 1 {spent}");
+            text(&[(time, "INFO", &message)])
+        };
+        let parts = [
+            request("01 12:00:02", "0.100 0.200"),
+            request("01 12:00:01", "0.200 0.100"),
+            request("01 12:00:03", "0.200 0.100"),
+        ];
+        for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+            let mut merged = Stats::new(&setup);
+            for index in order {
+                merged.merge(stats(&setup, &parts[index]));
+            }
+            let slowest = merged.slowest.iter().map(|slow| slow.stamp.as_str());
+            let slowest: Vec<_> = slowest.collect();
+            let expected = ["2026-12-01 12:00:01,000", "2026-12-01 12:00:02,000"];
+            assert_eq!(slowest, expected);
+            assert_eq!(merged.span.last, "2026-12-01 12:00:03,000");
+        }
     }
 }

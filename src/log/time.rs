@@ -53,10 +53,15 @@ pub(crate) fn now() -> u64 {
     })
 }
 
+/// Reads the date of a record.
+pub(crate) fn timestamp(stamp: &str) -> Option<Timestamp> {
+    let date: DateTime = stamp.replace(',', ".").parse().ok()?;
+    TimeZone::UTC.to_timestamp(date).ok()
+}
+
 /// Returns the date of a record that is earlier by this time.
 pub(crate) fn before(stamp: &str, passed: Duration) -> Option<String> {
-    let date: DateTime = stamp.replace(',', ".").parse().ok()?;
-    let millis = TimeZone::UTC.to_timestamp(date).ok()?.as_millisecond();
+    let millis = timestamp(stamp)?.as_millisecond();
     let passed = u64::try_from(passed.as_millis()).ok()?;
     Some(self::stamp(
         u64::try_from(millis).ok()?.saturating_sub(passed),

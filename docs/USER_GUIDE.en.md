@@ -159,7 +159,9 @@ Warnings: 90, types: 20
 | `SQL` | the time of queries to the database, with the network and waiting for locks |
 | `Python and other` | the rest of the request: the code of Odoo, but also waiting for other services and making PDF files |
 | `% time` | which part of the whole time the endpoint took. It may be rare but the heaviest |
-| `{…}` in a name | a variable part of the address: a number, a code or the name of a file |
+| `{id}`, `{name}-{id}`, `{code}` in a name | a variable part of the address: the number of a record, a name with a number, a code |
+| `{token}`, `{email}` and similar | a masked value that was in the address |
+| `/web/image/…`, `/web/content/…` | an image or an attachment: the model and the field are shown, for example `res.partner/{id}/avatar_128`. `{size}` is the size, `{file}` is the name of the file, `{xmlid}` is the external identifier |
 | `#model.method` in a name | a call of a method, as Odoo 19–20 writes it |
 | `~` next to a period | the records cover only a part of this period, so do not compare it with others |
 | `… without records: 3` | the log has no records for three periods in a row |
@@ -168,7 +170,7 @@ Warnings: 90, types: 20
 |---|---|
 | `--per` | adds tables of requests by periods: `hour`, `day`, `week`, `month` |
 | `--sort` | the order of endpoints: `count` is their number (default), `total` is the whole time, `p95`, `max` is the longest request |
-| `--endpoint` | only the requests of one endpoint; take the name from the table: `'GET /my/orders/{…}'` |
+| `--endpoint` | only the requests of one endpoint; take the name from the table: `'GET /my/orders/{id}'` |
 | `--details` | also P50, P99, SQL, the slowest requests and the loggers |
 | `--merge` | one report of all the given files; their order does not matter |
 | `--top` | how many lines to show in every table, except the periods; 10 by default |

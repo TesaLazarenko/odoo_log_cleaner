@@ -233,13 +233,19 @@ fn an_endpoint_is_chosen_by_its_whole_name() {
         request("01 10:00:00", "/shop/cart", "200 - 1 0.1 0.2"),
         request("01 10:00:00", "/my/orders/15", "200 - 1 0.1 0.2"),
         request("01 10:00:00", "/call_kw#sale.order.read", "200 - 1 0.1 0.2"),
+        request(
+            "01 10:00:00",
+            "/web/image?model=res.users&field=avatar_128&id=7",
+            "200 - 1 0.1 0.2",
+        ),
         problem("01 11:00:00", "ERROR", "Bad"),
     ];
     folder.write("a.log", &log.concat());
     for name in [
         "GET /shop",
-        "GET /my/orders/{…}",
+        "GET /my/orders/{id}",
         "GET /call_kw#sale.order.read",
+        "GET /web/image?model=res.users&field=avatar_128",
     ] {
         let report = json_of(&folder, &["a.log", "--endpoint", name]);
         assert_eq!(report["records"], 1, "{name}");

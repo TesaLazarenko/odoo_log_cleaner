@@ -2,16 +2,8 @@
 
 use memchr::memmem;
 
+use super::route;
 use crate::bytes::Bytes;
-
-/// Parts of the paths after which Odoo puts the name of a record or of a file.
-const FILES: [&str; 5] = [
-    "/web/image/",
-    "/website/image/",
-    "/web/content/",
-    "/web/assets/",
-    "/report/barcode/",
-];
 
 /// The time of a request in milliseconds, the precision of the log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -50,7 +42,7 @@ impl Request {
         }
         let mut columns = rest.split_ascii_whitespace();
         Some(Self {
-            endpoint: format!("{method} {}", route(target)),
+            endpoint: format!("{method} {}", route::name(target)),
             status: columns.next()?.to_owned(),
             spent: spent(columns.skip(1)),
         })
@@ -95,66 +87,6 @@ fn without_colours(text: &[u8]) -> String {
     clean
 }
 
-fn route(target: &str) -> String {
-    let path = target.split(['?', '#']).next().unwrap_or_default();
-    let (path, is_file) = match files(path) {
-        Some(folder) => (folder, true),
-        None => (path, false),
-    };
-    let mut route = String::with_capacity(path.len());
-    let mut previous = "";
-    for (index, part) in path.split('/').enumerate() {
-        if index > 0 {
-            route.push('/');
-        }
-        let is_version = index == 2 && ["xmlrpc", "json"].contains(&previous) && is_number(part);
-        let is_kept = is_version || !is_variable(part);
-        route.push_str(if is_kept { part } else { "{…}" });
-        previous = part;
-    }
-    if is_file {
-        route.push_str("{…}");
-    }
-    if let Some((_, call)) = target.split_once('#') {
-        add_call(&mut route, call);
-    }
-    route
-}
-
-/// Returns the beginning of a path to a file, up to the name of the file.
-fn files(path: &str) -> Option<&str> {
-    let end_of = |folder: &str| path.find(folder).map(|at| at + folder.len());
-    let is_static = path.split('/').nth(2) == Some("static");
-    let of_module = is_static.then(|| end_of("/static/")).flatten();
-    let end = of_module.or_else(|| FILES.into_iter().find_map(end_of))?;
-    path.get(..end)
-}
-
-/// Adds `#model.method` of Odoo 19 and 20, unless the path ends with the same.
-fn add_call(route: &mut String, call: &str) {
-    let is_name = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.');
-    let Some((model, method)) = call.rsplit_once('.') else {
-        return;
-    };
-    if call.bytes().all(is_name) && !route.ends_with(&format!("/{model}/{method}")) {
-        route.push('#');
-        route.push_str(call);
-    }
-}
-
-fn is_number(text: &str) -> bool {
-    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-fn is_variable(part: &str) -> bool {
-    let is_hash = part.len() >= 7
-        && part.bytes().all(|byte| byte.is_ascii_hexdigit())
-        && part.bytes().any(|byte| byte.is_ascii_digit());
-    let has_mask = part.contains('[');
-    let is_slug = part.rsplit_once('-').is_some_and(|(_, id)| is_number(id));
-    has_mask || is_number(part) || is_hash || is_slug
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,7 +106,7 @@ mod tests {
             (
                 "[IP] - - [22/Dec/2026 16:26:12] \"GET /my/orders/11?a=[TOKEN] HTTP/1.1\" 200 - 96 \
                 0.049 0.766",
-                "GET /my/orders/{…}",
+                "GET /my/orders/{id}",
                 (96, 49, 766),
             ),
             (
@@ -190,7 +122,7 @@ mod tests {
             ),
             (
                 "[IP] S/[SESSION] - [d] \"GET /my/orders/11 HTTP/1.1\" 200 stream 0 0.0 0.14 rw",
-                "GET /my/orders/{…}",
+                "GET /my/orders/{id}",
                 (0, 0, 140),
             ),
         ] {
@@ -223,39 +155,6 @@ mod tests {
         let request = parsed(line);
         assert_eq!((&*request.endpoint, &*request.status), ("GET /a", "404"));
         assert_eq!(numbers(line), Some((2, 100, 200)));
-    }
-
-    #[test]
-    fn variable_parts_of_a_path_are_replaced() {
-        for (path, expected) in [
-            ("/my/orders/11?a=1", "/my/orders/{…}"),
-            ("/web/content/[TOKEN]", "/web/content/{…}"),
-            ("/a/9c1f03a", "/a/{…}"),
-            ("/shop/desk-lamp-42", "/shop/{…}"),
-            ("/a/deadbeef", "/a/deadbeef"),
-            ("/a/9c1f03", "/a/9c1f03"),
-            ("/shop/desk-lamp", "/shop/desk-lamp"),
-            (
-                "/web/dataset/call_kw/res.users/create#res.users.create",
-                "/web/dataset/call_kw/res.users/create",
-            ),
-            ("/jsonrpc?a=1#res.partner.read", "/jsonrpc#res.partner.read"),
-            ("/web/login#[TOKEN].x", "/web/login"),
-            ("/xmlrpc/2/common", "/xmlrpc/2/common"),
-            (
-                "/json/2/res.partner/search_read",
-                "/json/2/res.partner/search_read",
-            ),
-            (
-                "/web/image/res.partner/7/avatar_128/Some%20Client",
-                "/web/image/{…}",
-            ),
-            ("/web/image?model=x&id=7", "/web/image"),
-            ("/report/barcode/QR/Some%20Client", "/report/barcode/{…}"),
-            ("/web/static/src/a.js", "/web/static/{…}"),
-        ] {
-            assert_eq!(route(path), expected);
-        }
     }
 
     #[test]

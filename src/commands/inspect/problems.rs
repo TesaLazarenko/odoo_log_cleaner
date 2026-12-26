@@ -47,12 +47,7 @@ fn reason_of_bad_query(text: &str) -> Option<String> {
 }
 
 fn described_exception(text: &str, first: &str, language: Language) -> String {
-    let last = text.rsplit(TRACEBACK).next().unwrap_or_default();
-    let exception = last.lines().find(|line| is_exception(line));
-    let kind = exception
-        .and_then(|line| line.split(':').next())
-        .unwrap_or(first)
-        .trim();
+    let kind = exception(text).unwrap_or(first);
     let Some((path, function)) = place(text) else {
         return kind.to_owned();
     };
@@ -62,13 +57,18 @@ fn described_exception(text: &str, first: &str, language: Language) -> String {
     tr!(for language, "{kind} in {place} ({function})", kind, place, function)
 }
 
-fn is_exception(line: &str) -> bool {
-    let name = line.split([':', ' ']).next().unwrap_or_default();
+/// Returns the name in the first line after the frames of the last traceback.
+fn exception(text: &str) -> Option<&str> {
+    let (_, last) = text.rsplit_once(TRACEBACK)?;
+    let is_after_frames = |line: &&str| !line.is_empty() && !line.starts_with(char::is_whitespace);
+    let name = last
+        .lines()
+        .skip(1)
+        .find(is_after_frames)?
+        .split(':')
+        .next()?;
     let is_name = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_');
-    let class = name.rsplit('.').next().unwrap_or_default();
-    name.starts_with(|first: char| first.is_ascii_alphabetic())
-        && name.bytes().all(is_name)
-        && class.starts_with(|first: char| first.is_ascii_uppercase())
+    name.bytes().all(is_name).then_some(name)
 }
 
 /// Returns the file and the function of the last frame that is not in a library.
@@ -194,7 +194,7 @@ mod tests {
     }
 
     #[test]
-    fn an_exception_with_several_lines_keeps_its_name() {
+    fn an_exception_is_named_by_the_line_after_the_frames() {
         let frame =
             "Traceback (most recent call last):\n  File \"/a/b.py\", line 1, in run\n    x()\n";
         for (exception, kind) in [
@@ -206,10 +206,17 @@ mod tests {
                 "odoo.exceptions.ValidationError: No name\n\nModel: Contact\nField: Name (name)",
                 "odoo.exceptions.ValidationError",
             ),
+            (
+                "socket.gaierror: [Errno -2] Name or service not known\nDetails here",
+                "socket.gaierror",
+            ),
+            ("KeyboardInterrupt", "KeyboardInterrupt"),
+            ("Some text without a name", "Failed"),
         ] {
             let expected = format!("{kind} in /a/b.py (run)");
-            assert_eq!(found(&format!("{frame}{exception}\n")), expected);
-            let chained = format!("{frame}KeyError: 1\n\nDuring this:\n\n{frame}{exception}");
+            assert_eq!(found(&format!("Failed\n{frame}{exception}\n")), expected);
+            let chained =
+                format!("Failed\n{frame}KeyError: 1\n\nDuring this:\n\n{frame}{exception}");
             assert_eq!(found(&chained), expected);
         }
     }

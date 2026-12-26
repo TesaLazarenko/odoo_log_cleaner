@@ -175,7 +175,7 @@ fn secrets_are_learned_through_rotations_while_nobody_reads() {
     for number in 0..3 {
         append(&log, &record(&format!("password={}", secret(number))));
         fs::rename(&log, folder.path_of(&format!("odoo.log.{number}"))).unwrap();
-        fs::write(&log, RECORD).unwrap();
+        fs::write(&log, record(&format!("rotation {number}"))).unwrap();
         thread::sleep(LEARNING);
     }
     append(&log, &record(&format!("password={}", secret(3))));

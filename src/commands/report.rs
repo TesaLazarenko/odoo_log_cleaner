@@ -163,14 +163,11 @@ impl<'a> Report<'a> {
         )?;
         writeln!(
             output,
-            "{}",
-            tr!(
-                "{:<10} {:<26} {:>12}  ПЕРШЕ МІСЦЕ",
-                "{:<10} {:<26} {:>12}  FIRST PLACE",
-                pick("ТИП", "KIND"),
-                pick("ПРАВИЛО", "RULE"),
-                pick("КІЛЬКІСТЬ", "COUNT")
-            )
+            "{:<10} {:<26} {:>12}  {}",
+            pick("ТИП", "KIND"),
+            pick("ПРАВИЛО", "RULE"),
+            pick("КІЛЬКІСТЬ", "COUNT"),
+            pick("ПЕРШЕ МІСЦЕ", "FIRST PLACE")
         )?;
         for (kind, rule, group) in rows {
             let count = grouped(group.count);

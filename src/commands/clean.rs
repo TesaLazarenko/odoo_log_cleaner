@@ -161,30 +161,27 @@ fn refuse_own_files(output: &Output, options: &Options, settings: &Settings) -> 
     let Output::File(output) = output else {
         return Ok(());
     };
-    let own = [
-        (
-            options.key_file.as_deref(),
-            pick("ключ міток", "the key of the labels"),
-        ),
-        (
-            settings.path.as_deref(),
-            pick("файл налаштувань", "the settings file"),
-        ),
-        (
-            options.rules.known_values(),
-            pick("список значень", "the list of values"),
-        ),
-    ];
-    for (path, title) in own {
-        if path.is_some_and(|path| is_same_file(output, path)) {
-            let output = output.display();
-            return Err(Error::Invalid(tr!(
-                "{output} – це {title}; оберіть іншу назву для результату",
-                "{output} is {title}; choose another name for the result"
-            )));
-        }
-    }
-    Ok(())
+    let is_own = |path: Option<&Path>| path.is_some_and(|path| is_same_file(output, path));
+    let shown = output.display();
+    let refusal = if is_own(options.key_file.as_deref()) {
+        tr!(
+            "{shown} – це ключ міток; оберіть іншу назву для результату",
+            "{shown} is the key of the labels; choose another name for the result"
+        )
+    } else if is_own(settings.path.as_deref()) {
+        tr!(
+            "{shown} – це файл налаштувань; оберіть іншу назву для результату",
+            "{shown} is the settings file; choose another name for the result"
+        )
+    } else if is_own(options.rules.known_values()) {
+        tr!(
+            "{shown} – це список значень; оберіть іншу назву для результату",
+            "{shown} is the list of values; choose another name for the result"
+        )
+    } else {
+        return Ok(());
+    };
+    Err(Error::Invalid(refusal))
 }
 
 fn leads_to(path: &Path, other: &Path) -> bool {

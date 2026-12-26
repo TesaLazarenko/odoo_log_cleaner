@@ -211,63 +211,39 @@ impl Stats {
     pub(super) fn print(&self, source: &Source, top: usize, output: &mut dyn Write) -> Result<()> {
         let megabytes = source.size_at_opening().div_ceil(1 << 20);
         writeln!(output, "{}", source.path.display())?;
-        writeln!(
-            output,
-            "{}",
-            tr!(
-                "  Формат:    {}",
-                "  Format:    {}",
-                self.describe_format(source.layout)
-            )
+        let mut row = |label: &str, value: &str| writeln!(output, "  {label:<10} {value}");
+        row(
+            pick("Формат:", "Format:"),
+            &self.describe_format(source.layout),
         )?;
-        writeln!(
-            output,
-            "{}",
-            tr!(
-                "  Розмір:    {} МіБ, записів {}",
-                "  Size:      {} MiB, records: {}",
-                grouped(megabytes),
-                grouped(self.records)
-            )
+        let (size, count) = (grouped(megabytes), grouped(self.records));
+        row(
+            pick("Розмір:", "Size:"),
+            &tr!(
+                "{size} МіБ, записів {count}",
+                "{size} MiB, records: {count}"
+            ),
         )?;
         if self.records == 0 {
             return Ok(());
         }
-        writeln!(
-            output,
-            "{}",
-            tr!(
-                "  Період:    {} – {}",
-                "  Period:    {} – {}",
-                self.first,
-                self.last
-            )
+        row(
+            pick("Період:", "Period:"),
+            &format!("{} – {}", self.first, self.last),
         )?;
-        writeln!(
-            output,
-            "{}",
-            tr!(
-                "  Бази:      {}",
-                "  Databases: {}",
-                names(&self.databases, top)
-            )
-        )?;
-        writeln!(
-            output,
-            "{}",
-            tr!("  Процесів:  {}", "  Processes: {}", self.processes.len())
+        row(pick("Бази:", "Databases:"), &names(&self.databases, top))?;
+        row(
+            pick("Процесів:", "Processes:"),
+            &self.processes.len().to_string(),
         )?;
         if !self.logins.is_empty() {
             let number = |name: &str| grouped(self.logins.get(name).copied().unwrap_or_default());
             let (good, bad) = (number("successful"), number("failed"));
-            writeln!(
-                output,
-                "{}",
-                tr!(
-                    "  Входи:     успішних {good}, невдалих {bad}",
-                    "  Logins:    successful {good}, failed {bad}"
-                )
-            )?;
+            let text = tr!(
+                "успішних {good}, невдалих {bad}",
+                "successful {good}, failed {bad}"
+            );
+            row(pick("Входи:", "Logins:"), &text)?;
         }
         table(output, pick("Рівні", "Levels"), &self.levels, usize::MAX)?;
         table(output, pick("Вміст", "Content"), &self.topics, usize::MAX)?;
@@ -411,16 +387,8 @@ fn table(output: &mut dyn Write, title: &str, counts: &Counts, top: usize) -> Re
         writeln!(output, "  {:>12}  {}", grouped(number), printable(name))?;
     }
     if counts.len() > top {
-        writeln!(
-            output,
-            "{}",
-            tr!(
-                "  {:>12}  ще {}",
-                "  {:>12}  {} more",
-                "…",
-                grouped((counts.len() - top) as u64)
-            )
-        )?;
+        let rest = grouped((counts.len() - top) as u64);
+        writeln!(output, "  {:>12}  {}", "…", tr!("ще {rest}", "{rest} more"))?;
     }
     Ok(())
 }

@@ -68,8 +68,8 @@ const DESCRIPTIONS: [(Kind, &str, &str); 12] = [
     ),
     (
         Kind::Ip,
-        "IPv4 та IPv6, крім локальних",
-        "IPv4 and IPv6, except local ones",
+        "IPv4 та IPv6, крім 127.x, ::1, 0.0.0.0 і масок мережі",
+        "IPv4 and IPv6, except 127.x, ::1, 0.0.0.0 and network masks",
     ),
 ];
 

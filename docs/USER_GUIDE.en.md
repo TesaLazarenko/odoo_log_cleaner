@@ -133,7 +133,7 @@ show logins and addresses.
 ```bash
 olc inspect odoo.log                                  # a short report
 olc inspect odoo.log --details                        # a detailed one
-olc inspect odoo.log --sort total                     # what takes the most time
+olc inspect odoo.log --sort count                     # what is requested most often
 olc inspect odoo.log --per day --tz Europe/Kyiv       # requests by day
 olc inspect odoo.log.1 odoo.log --merge --per month   # months from several files
 olc inspect odoo.log --level warning --top 50         # only warnings and errors
@@ -150,11 +150,11 @@ Requests: 472
   Python and other     77.887     93%   0.165   0.033   0.615   2.237    3.564
   together             83.639    100%   0.177   0.041   0.702   2.271    3.593
 
-Endpoints by the number of requests, time in seconds
+Endpoints by total time, time in seconds
     #  requests  % time    mean     P95  longest
-    1        87      8%   0.074   0.131    1.043  POST /web/dataset/call_kw
-    2        37      8%   0.171   1.615    2.218  GET /web/login
-    …       348     84%  other endpoints: 69
+    1        24     35%   1.229   2.523    3.593  GET /my/orders/{id}
+    2        33     19%   0.481   0.740    0.815  POST /web/login
+    …       415     46%  other endpoints: 69
 
 Warnings: 90, types: 20
      number  first        last
@@ -168,6 +168,8 @@ Warnings: 90, types: 20
 | `SQL` | the time of queries to the database, with the network and waiting for locks |
 | `Python and other` | the rest of the request: the code of Odoo, but also waiting for other services and making PDF files |
 | `% time` | which part of the whole time the endpoint took. It may be rare but the heaviest |
+| `Endpoints that answered with errors` | a table of `--details`: how many answers had the codes 5xx (a failure of the server) and 4xx (no access, no such page and so on) |
+| `KeyError in sale/models/a.py (send), raised in odoo/http.py (route)` | the error happened inside Odoo, and the module named first has led to it. Without "raised in" this is the place of the error itself |
 | `{id}`, `{name}-{id}`, `{code}` in a name | a variable part of the address: the number of a record, a name with a number, a code |
 | `{token}`, `{email}` and similar | a masked value that was in the address |
 | `/web/image/…`, `/web/content/…` | an image or an attachment: the model and the field are shown, for example `res.partner/{id}/avatar_128`. `{size}` is the size, `{file}` is the name of the file, `{xmlid}` is the external identifier |
@@ -178,9 +180,9 @@ Warnings: 90, types: 20
 | Option | What it does |
 |---|---|
 | `--per` | adds tables of requests by periods: `hour`, `day`, `week`, `month` |
-| `--sort` | the order of endpoints: `count` is their number (default), `total` is the whole time, `p95`, `max` is the longest request |
+| `--sort` | the order of endpoints: `total` is the whole time (default), `count` is the number of requests, `p95`, `max` is the longest request |
 | `--endpoint` | only the requests of one endpoint; take the name from the table: `'GET /my/orders/{id}'` |
-| `--details` | also P50, P99, SQL, the slowest requests, server starts, scheduled jobs and the loggers |
+| `--details` | also P50, P99, SQL, the slowest requests, endpoints with errors, server starts, scheduled jobs and the loggers |
 | `--accounts` | also the [accounts](#who-logged-in): logins and changes of passwords; logins and addresses are not hidden. Does not go with `--endpoint` |
 | `--merge` | one report of all the given files; their order does not matter |
 | `--top` | how many lines to show in every table, except the periods and the server events; 10 by default |
@@ -188,7 +190,8 @@ Warnings: 90, types: 20
 
 - The [filters](#select-the-records-you-need) work here too: all numbers are only about the selected records.
 - **The time of a record is the end of the request.** A request belongs to the hour or the day of its end.
-- **An error in a button or a form has the code 200.** It is in the table of errors, not among the codes.
+- **An error in a button or a form has the code 200.** It is in the table of errors, not among the codes,
+  so the table of endpoints with errors does not have it either.
 - **WebSocket connections** (code 101) are counted separately: their time is that of an open tab.
 - With `--log-level=warn` and higher Odoo does not write the lines of requests, so they have no statistics.
 
@@ -237,7 +240,7 @@ Server events
 | `transactions retried after a conflict` | two requests changed the same records, and one waited to try again. The time is how long they waited in total |
 | `requests that failed after all retries` | the conflict did not go away, and the user got an error |
 
-With `--details` there are three more tables:
+With `--details` there are three more tables about the server:
 
 - **Server starts:** when, how long there was no server and why it had stopped before. "No record" means that the log
   has no stop: the server was killed, crashed or the machine was switched off.
@@ -650,6 +653,7 @@ has the offset of the zone.
 | `requests` | the number of requests and their time: `all`, `sql`, `python` |
 | `routes` | the endpoints in the order of `--sort`, up to `--top` |
 | `slowest` | the slowest requests |
+| `failures` | the endpoints that answered with the codes 4xx (`client_errors`) and 5xx (`server_errors`), up to `--top`; `failure_routes` tells how many there are |
 | `problems` | the types of errors and of warnings, up to `--top` of each; `error_types` and `warning_types` tell how many there are |
 | `by_database` | the databases; `"database": null` stands for the records without one |
 | `periods` | the periods with `--per`, otherwise `null`; `is_complete` is `false` where the report has `~` |

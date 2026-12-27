@@ -6,7 +6,7 @@ use jiff::tz::TimeZone;
 
 use super::Report;
 use super::problems::ProblemType;
-use super::stats::{Counts, Group, MOST_NAMES, Names, Order, Problem, Span, largest};
+use super::stats::{Counts, Failures, Group, MOST_NAMES, Names, Order, Problem, Span, largest};
 use super::table::{Table, number, printable, text};
 use super::timing::{Lengths, Timing, percent};
 use crate::commands::grouped;
@@ -36,6 +36,7 @@ impl Report<'_> {
         self.print_problems(&["WARNING"], warnings, output)?;
         if self.view.has_details {
             self.print_slowest(output)?;
+            self.print_failures(output)?;
             self.print_starts(output)?;
             self.print_requests_over_limit(output)?;
             self.print_jobs(output)?;
@@ -152,7 +153,7 @@ impl Report<'_> {
         if stats.requests.count == 0 {
             return Ok(());
         }
-        let title = match self.view.order {
+        let title = match self.order() {
             Order::Count => tr!("Endpoints by the number of requests, time in seconds"),
             Order::Total => tr!("Endpoints by total time, time in seconds"),
             Order::P95 => tr!("Endpoints by P95, time in seconds"),
@@ -179,7 +180,7 @@ impl Report<'_> {
         let mut table = Table::new(columns);
         let whole = stats.requests.lengths.total().unwrap_or_default();
         let (mut count, mut time) = (stats.requests.count, whole);
-        let shown = stats.top_endpoints(self.view.order, self.view.top);
+        let shown = stats.top_endpoints(self.order(), self.view.top);
         for (index, (name, endpoint)) in shown.iter().enumerate() {
             let requests = &endpoint.requests;
             let total = requests.lengths.total();
@@ -256,7 +257,7 @@ impl Report<'_> {
     fn print_periods_of_endpoints(&self, output: &mut dyn Write) -> Result<()> {
         const NUMBERS: [&str; PERIOD_COLUMNS] = ["#1", "#2", "#3", "#4", "#5"];
         let top = self.view.top.min(PERIOD_COLUMNS);
-        let shown = self.stats.top_endpoints(self.view.order, top);
+        let shown = self.stats.top_endpoints(self.order(), top);
         let (Some(calendar), false) = (&self.stats.setup.calendar, shown.is_empty()) else {
             return Ok(());
         };
@@ -401,6 +402,41 @@ impl Report<'_> {
             cells.push(grouped(u64::from(spent.queries)));
             cells.push(local(&slow.stamp, &self.view.zone, TIME));
             table.row(cells, &slow.endpoint);
+        }
+        table.print(output)
+    }
+
+    fn print_failures(&self, output: &mut dyn Write) -> Result<()> {
+        let failed = self.stats.failed_endpoints();
+        if failed.is_empty() {
+            return Ok(());
+        }
+        writeln!(output, "\n{}", tr!("Endpoints that answered with errors"))?;
+        let mut table = Table::new(vec![
+            number(tr!("requests"), 9),
+            number("5xx", 7),
+            number("4xx", 7),
+        ]);
+        let cells = |requests, failures: Failures| {
+            vec![
+                grouped(requests),
+                grouped(failures.of_server),
+                grouped(failures.of_client),
+            ]
+        };
+        for (name, endpoint) in failed.iter().take(self.view.top) {
+            table.row(cells(endpoint.requests.count, endpoint.failures), name);
+        }
+        let rest = failed.iter().skip(self.view.top);
+        let (mut requests, mut failures, mut count) = (0, Failures::default(), 0);
+        for (_, endpoint) in rest {
+            requests += endpoint.requests.count;
+            failures.merge(endpoint.failures);
+            count += 1;
+        }
+        if count > 0 {
+            let name = tr!("other endpoints: {count}", count = grouped(count));
+            table.row(cells(requests, failures), &format!("… {name}"));
         }
         table.print(output)
     }

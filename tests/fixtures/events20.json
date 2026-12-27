@@ -238,6 +238,8 @@
    "seconds": 3.621
   }
  ],
+ "failure_routes": 0,
+ "failures": [],
  "file": "events20.log",
  "first": "2026-12-26 19:20:43,612",
  "format": "text log of Odoo 20",
@@ -358,20 +360,6 @@
  },
  "routes": [
   {
-   "count": 3,
-   "max_seconds": 0.29,
-   "mean_queries": 50,
-   "mean_seconds": 0.182,
-   "p50_seconds": 0.228,
-   "p95_seconds": null,
-   "p99_seconds": null,
-   "python_seconds": 0.471,
-   "route": "GET /web/login",
-   "sql_seconds": 0.076,
-   "timed": 3,
-   "total_seconds": 0.547
-  },
-  {
    "count": 1,
    "max_seconds": 100.012,
    "mean_queries": 4,
@@ -384,6 +372,20 @@
    "sql_seconds": 0.002,
    "timed": 1,
    "total_seconds": 100.012
+  },
+  {
+   "count": 3,
+   "max_seconds": 0.29,
+   "mean_queries": 50,
+   "mean_seconds": 0.182,
+   "p50_seconds": 0.228,
+   "p95_seconds": null,
+   "p99_seconds": null,
+   "python_seconds": 0.471,
+   "route": "GET /web/login",
+   "sql_seconds": 0.076,
+   "timed": 3,
+   "total_seconds": 0.547
   }
  ],
  "slowest": [

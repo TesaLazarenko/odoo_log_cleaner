@@ -226,6 +226,76 @@ fn endpoints_are_ordered() {
 }
 
 #[test]
+fn endpoints_are_ordered_by_time_where_it_is_known() {
+    let folder = TestFolder::new("inspect-default-order");
+    let often = |end| request("01 10:00:00", "/often", end).repeat(3);
+    let long = |end| request("01 10:00:00", "/long", end);
+    let (short_time, long_time, no_time) = ("200 - 1 0.0 0.010", "200 - 1 0.0 5.0", "200 - - - -");
+    folder.write("timed.log", &(often(short_time) + &long(long_time)));
+    folder.write("untimed.log", &(often(no_time) + &long(no_time)));
+    let timed = json_of(&folder, &["timed.log"]);
+    assert_eq!(routes(&timed), ["GET /long", "GET /often"]);
+    let untimed = json_of(&folder, &["untimed.log"]);
+    assert_eq!(routes(&untimed), ["GET /often", "GET /long"]);
+    let shown = report(&folder, &["untimed.log"]);
+    assert!(shown.contains("за кількістю запитів"), "{shown}");
+}
+
+#[test]
+fn endpoints_with_errors_are_counted() {
+    let folder = TestFolder::new("inspect-failures");
+    let many = |target, count, status| {
+        request("01 10:00:00", target, &format!("{status} - 1 0.1 0.2")).repeat(count)
+    };
+    let log = [
+        many("/good", 9, "200"),
+        many("/moved", 9, "303"),
+        many("/websocket", 9, "101"),
+        many("/hidden", 5, "404"),
+        many("/hidden", 2, "200"),
+        many("/broken", 1, "500"),
+        many("/broken", 1, "403"),
+        many("/worse", 2, "502"),
+    ];
+    folder.write("a.log", &log.concat());
+    folder.write("good.log", &log[..3].concat());
+    let failures = |arguments: &[&str]| json_of(&folder, arguments)["failures"].clone();
+    let row = |name: &str, count, server, client| {
+        json!({
+            "route": format!("GET {name}"),
+            "count": count,
+            "server_errors": server,
+            "client_errors": client,
+        })
+    };
+    let expected = json!([
+        row("/worse", 2, 2, 0),
+        row("/broken", 2, 1, 1),
+        row("/hidden", 7, 0, 5),
+    ]);
+    assert_eq!(failures(&["a.log"]), expected);
+    assert_eq!(failures(&["good.log"]), json!([]));
+    let cut = json_of(&folder, &["a.log", "--top", "1"]);
+    assert_eq!(cut["failures"], json!([expected[0]]));
+    assert_eq!(cut["failure_routes"], 3);
+    let title = "Ендпоінти, які відповіли помилкою";
+    let shown = report(&folder, &["a.log", "--details", "--top", "1"]);
+    let (_, table) = shown.split_once(title).unwrap();
+    let rows: Vec<Vec<&str>> = table
+        .lines()
+        .skip(1)
+        .take(3)
+        .map(|line| line.split_whitespace().collect())
+        .collect();
+    assert_eq!(rows[0], ["запитів", "5xx", "4xx"]);
+    assert_eq!(rows[1], ["2", "2", "0", "GET", "/worse"]);
+    assert_eq!(rows[2][..3], ["9", "1", "6"]);
+    assert!(table.contains("… інших ендпоінтів: 2\n"), "{table}");
+    assert!(!report(&folder, &["a.log"]).contains(title));
+    assert!(!report(&folder, &["good.log", "--details"]).contains(title));
+}
+
+#[test]
 fn an_endpoint_is_chosen_by_its_whole_name() {
     let folder = TestFolder::new("inspect-endpoint");
     let log = [

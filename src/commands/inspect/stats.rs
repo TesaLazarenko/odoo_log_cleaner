@@ -25,8 +25,8 @@ const MINUTE: usize = "2026-12-22 16:05".len();
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Order {
-    #[default]
     Count,
+    #[default]
     Total,
     P95,
     Max,
@@ -166,6 +166,33 @@ impl Group {
 pub(super) struct Endpoint {
     pub(super) requests: Timing,
     pub(super) by_period: BTreeMap<i64, u64>,
+    pub(super) failures: Failures,
+}
+
+/// The numbers of responses with the codes 4xx and 5xx.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Failures {
+    pub(super) of_server: u64,
+    pub(super) of_client: u64,
+}
+
+impl Failures {
+    fn add(&mut self, status: &str) {
+        match status.as_bytes() {
+            [b'4', _, _] => self.of_client += 1,
+            [b'5', _, _] => self.of_server += 1,
+            _ => {}
+        }
+    }
+
+    pub(super) fn merge(&mut self, other: Self) {
+        self.of_client += other.of_client;
+        self.of_server += other.of_server;
+    }
+
+    fn is_empty(self) -> bool {
+        self == Self::default()
+    }
 }
 
 impl Endpoint {
@@ -174,6 +201,7 @@ impl Endpoint {
         for (period, count) in other.by_period {
             *self.by_period.entry(period).or_default() += count;
         }
+        self.failures.merge(other.failures);
     }
 
     /// Returns what the endpoints are ordered by.
@@ -382,6 +410,7 @@ impl Stats {
         self.endpoints
             .change(request.endpoint.as_str(), |endpoint| {
                 endpoint.requests.add(request.spent);
+                endpoint.failures.add(&request.status);
                 if let Some(period) = period {
                     *endpoint.by_period.entry(period).or_default() += 1;
                 }
@@ -476,6 +505,14 @@ impl Stats {
         endpoints.sort_by_cached_key(|(_, endpoint)| Reverse(endpoint.weight(order)));
         endpoints.truncate(top);
         endpoints
+    }
+
+    /// Returns the endpoints that answered with errors; most errors of the server come first.
+    pub(super) fn failed_endpoints(&self) -> Vec<(&String, &Endpoint)> {
+        let all = self.endpoints.known.iter();
+        let mut failed: Vec<_> = all.filter(|(_, own)| !own.failures.is_empty()).collect();
+        failed.sort_by_key(|(_, own)| Reverse(own.failures));
+        failed
     }
 
     pub(super) fn top_databases(&self, top: usize) -> Vec<(&String, &Group)> {

@@ -15,10 +15,10 @@ Requests: 4
   Python and other    100.481    100%  25.120   0.190       –       –  100.010
   together            100.559    100%  25.140   0.228       –       –  100.012
 
-Endpoints by the number of requests, time in seconds
+Endpoints by total time, time in seconds
     #  requests  % time % SQL  queries     mean      P50     P95     P99  longest
-    1         3      1%   14%       50    0.182    0.228       –       –    0.290  GET /web/login
-    2         1     99%    0%        4  100.012  100.012       –       –  100.012  GET /slow/sleep
+    1         1     99%    0%        4  100.012  100.012       –       –  100.012  GET /slow/sleep
+    2         3      1%   14%       50    0.182    0.228       –       –    0.290  GET /web/login
 
 Databases, time in seconds
    records  requests   together  % SQL     P95  longest  warnings  errors

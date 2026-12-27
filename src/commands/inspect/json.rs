@@ -12,12 +12,13 @@ use crate::log::period::Calendar;
 impl Report<'_> {
     pub(super) fn to_json(&self) -> Value {
         let (stats, top) = (self.stats, self.view.top);
-        let endpoints = stats.top_endpoints(self.view.order, top);
+        let endpoints = stats.top_endpoints(self.order(), top);
         let databases = stats.databases.known.iter();
         let databases: BTreeMap<_, _> = databases.map(|(name, own)| (name, own.records)).collect();
         let mut problems = described(&stats.errors, top);
         problems.extend(described(&stats.warnings, top));
         let requests = &stats.requests;
+        let failed = stats.failed_endpoints();
         let mut report = json!({
             "format": self.format,
             "bytes": self.bytes,
@@ -34,6 +35,8 @@ impl Report<'_> {
             "statuses": stats.statuses.known,
             "routes": endpoints.iter().map(route).collect::<Vec<_>>(),
             "slowest": stats.slowest.iter().map(slow).collect::<Vec<_>>(),
+            "failure_routes": failed.len(),
+            "failures": failed.iter().take(top).map(failure).collect::<Vec<_>>(),
             "requests": {
                 "count": requests.count,
                 "timed": requests.lengths.timed(),
@@ -168,6 +171,15 @@ fn route((name, endpoint): &(&String, &Endpoint)) -> Value {
         }
     }
     fields
+}
+
+fn failure((name, endpoint): &(&String, &Endpoint)) -> Value {
+    json!({
+        "route": name,
+        "count": endpoint.requests.count,
+        "client_errors": endpoint.failures.of_client,
+        "server_errors": endpoint.failures.of_server,
+    })
 }
 
 fn slow(slow: &Slow) -> Value {

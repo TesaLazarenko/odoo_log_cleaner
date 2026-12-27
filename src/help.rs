@@ -78,8 +78,8 @@ const PAGES: &[Page] = &[
                 mark!("the period, databases, requests, errors and warnings"),
             ),
             example(
-                "olc inspect odoo.log --sort total --details",
-                mark!("what takes the most time"),
+                "olc inspect odoo.log --sort count --details",
+                mark!("a detailed report, the most frequent requests first"),
             ),
             example(
                 "olc inspect odoo.log --per day --tz Europe/Kyiv",

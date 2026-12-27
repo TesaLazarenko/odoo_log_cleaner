@@ -258,6 +258,8 @@
    "seconds": 3.389
   }
  ],
+ "failure_routes": 0,
+ "failures": [],
  "file": "events18.log",
  "first": "2026-12-26 19:20:43,971",
  "format": "text log of Odoo 17–19",

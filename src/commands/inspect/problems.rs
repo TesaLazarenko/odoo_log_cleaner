@@ -16,15 +16,21 @@ pub(super) struct ProblemType {
 pub(super) fn signature(message: &[u8], language: Language) -> String {
     let text = String::from_utf8_lossy(message);
     let first = text.lines().next().unwrap_or_default().trim();
-    let text = if let Some(reason) = reason_of_bad_query(&text) {
-        reason
+    if let Some(reason) = reason_of_bad_query(&text) {
+        shortened(&reason)
     } else if text.contains(TRACEBACK) {
-        described_exception(&text, first, language)
+        let kind = shortened(exception(&text).unwrap_or(first));
+        with_place(kind, &text, language)
     } else {
-        first.to_owned()
-    };
-    let text = without_sets(&without_paths(&text));
-    without_numbers(&text)
+        shortened(first)
+    }
+}
+
+fn shortened(text: &str) -> String {
+    let text = without_sets(&without_paths(text));
+    let end = text.char_indices().nth(LONGEST);
+    let end = end.map_or(text.len(), |(at, _)| at);
+    without_numbers(text.get(..end).unwrap_or_default())
 }
 
 /// Returns what `PostgreSQL` has answered, without the values that it quotes.
@@ -46,15 +52,19 @@ fn reason_of_bad_query(text: &str) -> Option<String> {
     })
 }
 
-fn described_exception(text: &str, first: &str, language: Language) -> String {
-    let kind = exception(text).unwrap_or(first);
-    let Some((path, function)) = place(text) else {
-        return kind.to_owned();
+/// Adds the place of the exception; for one inside Odoo also the module that has led to it.
+fn with_place(kind: String, text: &str, language: Language) -> String {
+    let frames = || text.lines().rev().filter_map(Frame::read);
+    let last = frames().find(|frame| !frame.is_in_library());
+    let Some(last) = last.or_else(|| frames().next()) else {
+        return kind;
     };
-    let mut names: Vec<&str> = path.rsplit('/').take(3).collect();
-    names.reverse();
-    let place = names.join("/");
-    tr!(for language, "{kind} in {place} ({function})", kind, place, function)
+    let module = frames().find(Frame::is_in_module);
+    if let (true, Some(module)) = (last.is_in_core(), module) {
+        let (module, place) = (module.name(), last.name());
+        return tr!(for language, "{kind} in {module}, raised in {place}", kind, module, place);
+    }
+    tr!(for language, "{kind} in {place}", kind, place = last.name())
 }
 
 /// Returns the name in the first line after the frames of the last traceback.
@@ -71,28 +81,49 @@ fn exception(text: &str) -> Option<&str> {
     name.bytes().all(is_name).then_some(name)
 }
 
-/// Returns the file and the function of the last frame that is not in a library.
-fn place(text: &str) -> Option<(&str, &str)> {
-    let frames = || text.lines().rev().filter_map(frame);
-    frames()
-        .find(|(path, _)| !is_library(path))
-        .or_else(|| frames().next())
+/// A line of a traceback that names a file and a function.
+struct Frame<'a> {
+    path: &'a str,
+    function: &'a str,
 }
 
-fn frame(line: &str) -> Option<(&str, &str)> {
-    let (path, rest) = line.trim().strip_prefix("File \"")?.split_once('"')?;
-    let (_, function) = rest.split_once(", in ")?;
-    Some((path, function))
-}
-
-fn is_library(path: &str) -> bool {
-    let is_cython = [".pyx", ".pxi"].iter().any(|end| path.ends_with(end));
-    if is_cython {
-        return true;
+impl<'a> Frame<'a> {
+    fn read(line: &'a str) -> Option<Self> {
+        let (path, rest) = line.trim().strip_prefix("File \"")?.split_once('"')?;
+        let (_, function) = rest.split_once(", in ")?;
+        Some(Self { path, function })
     }
-    match path.rsplit_once("-packages/") {
-        Some((_, inside)) => !inside.starts_with("odoo/"),
-        None => path.contains("/lib/python"),
+
+    fn name(&self) -> String {
+        let mut names: Vec<&str> = self.path.rsplit('/').take(3).collect();
+        names.reverse();
+        without_numbers(&format!("{} ({})", names.join("/"), self.function))
+    }
+
+    fn is_in_library(&self) -> bool {
+        let is_cython = [".pyx", ".pxi"].iter().any(|end| self.path.ends_with(end));
+        if is_cython {
+            return true;
+        }
+        match self.path.rsplit_once("-packages/") {
+            Some((_, inside)) => !inside.starts_with("odoo/"),
+            None => self.path.contains("/lib/python"),
+        }
+    }
+
+    /// Tells whether this is Odoo itself: `odoo/http.py`, `odoo/service/model.py`.
+    fn is_in_core(&self) -> bool {
+        let inside = self.path.rsplit_once("/odoo/").map(|(_, inside)| inside);
+        inside
+            .is_some_and(|inside| !inside.starts_with("addons/") && inside.matches('/').count() < 2)
+    }
+
+    /// Tells whether this is a module, except the parts through which every request goes.
+    fn is_in_module(&self) -> bool {
+        let is_code = self.path.starts_with('/');
+        let is_common =
+            self.path.contains("/addons/base/") || self.path.ends_with("/models/ir_http.py");
+        is_code && !is_common && !self.is_in_library() && !self.is_in_core()
     }
 }
 
@@ -135,11 +166,7 @@ fn without_sets(text: &str) -> String {
 
 /// Replaces the separate numbers, and those of three digits or more also after letters.
 fn without_numbers(text: &str) -> String {
-    let end = text
-        .char_indices()
-        .nth(LONGEST)
-        .map_or(text.len(), |(at, _)| at);
-    let mut rest = text.get(..end).unwrap_or_default();
+    let mut rest = text;
     let mut result = String::with_capacity(rest.len());
     while let Some(start) = rest.find(|sign: char| sign.is_ascii_digit()) {
         let (before, digits) = rest.split_at(start);
@@ -293,7 +320,35 @@ mod tests {
                     own,
                     "/usr/lib/python3/dist-packages/odoo/http.py\", line 9, in route",
                 ],
-                "dist-packages/odoo/http.py (route)",
+                "shop/models/a.py (send), raised in dist-packages/odoo/http.py (route)",
+            ),
+            (
+                [
+                    "/opt/odoo/odoo/addons/base/models/ir_cron.py\", line 9, in _run",
+                    "/opt/odoo/odoo/service/model.py\", line 9, in retrying",
+                ],
+                "odoo/service/model.py (retrying)",
+            ),
+            (
+                [
+                    "/opt/odoo/own/shop/models/a.py\", line 9, in send",
+                    "/opt/odoo/odoo/sql_db.py\", line 9, in execute",
+                ],
+                "shop/models/a.py (send), raised in odoo/odoo/sql_db.py (execute)",
+            ),
+            (
+                [
+                    "/opt/odoo/addons/website/models/ir_http.py\", line 9, in _dispatch",
+                    "/opt/odoo/odoo/http.py\", line 9, in route_wrapper",
+                ],
+                "odoo/odoo/http.py (route_wrapper)",
+            ),
+            (
+                [
+                    "<decorator-gen-12>\", line 9, in borrow",
+                    "/opt/odoo/odoo/sql_db.py\", line 9, in borrow",
+                ],
+                "odoo/odoo/sql_db.py (borrow)",
             ),
             (
                 [

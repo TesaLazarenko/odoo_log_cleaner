@@ -60,7 +60,7 @@ pub(crate) struct Options {
         long,
         value_enum,
         value_name = tr!("ORDER"),
-        default_value_t = Order::Count,
+        default_value_t = Order::default(),
         help_heading = help::result(),
         help = tr!("Order of the endpoints: number of requests, total time, P95 or the longest request")
     )]
@@ -109,8 +109,8 @@ struct ExtraTables {
         long,
         conflicts_with = "json",
         help_heading = help::result(),
-        help = tr!("Also show P50, P99, SQL, the slowest requests, server starts, scheduled jobs and \
-            the loggers")
+        help = tr!("Also show P50, P99, SQL, the slowest requests, responses with errors, server \
+            starts, scheduled jobs and the loggers")
     )]
     details: bool,
     #[arg(
@@ -173,6 +173,15 @@ struct Report<'a> {
 }
 
 impl<'a> Report<'a> {
+    /// Returns the order of the endpoints; without the time of requests only their number is known.
+    fn order(&self) -> Order {
+        if self.stats.requests.lengths.timed() == 0 {
+            Order::Count
+        } else {
+            self.view.order
+        }
+    }
+
     fn new(stats: &'a mut Stats, view: &'a View, sources: &[Source], format: String) -> Self {
         let files = sources.iter();
         let mut events = std::mem::take(&mut stats.events);

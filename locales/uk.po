@@ -871,8 +871,14 @@ msgstr "[типово: "
 msgid "Language of the program: {languages}; by default en or the variable OLC_LANG"
 msgstr "Мова програми: {languages}; типово en або змінна OLC_LANG"
 
-msgid "{kind} in {place} ({function})"
-msgstr "{kind} у {place} ({function})"
+msgid "{kind} in {place}"
+msgstr "{kind} у {place}"
+
+msgid "{kind} in {module}, raised in {place}"
+msgstr "{kind} у {module}, виникла в {place}"
+
+msgid "Endpoints that answered with errors"
+msgstr "Ендпоінти, які відповіли помилкою"
 
 msgid "Add tables of requests by periods"
 msgstr "Додати таблиці запитів за періодами"
@@ -883,8 +889,8 @@ msgstr "Порядок ендпоінтів: кількість запитів, 
 msgid "Only the requests of this endpoint; the name is as in the table: \"GET /shop\""
 msgstr "Лише запити цього ендпоінта; назва – як у таблиці: \"GET /shop\""
 
-msgid "Also show P50, P99, SQL, the slowest requests, server starts, scheduled jobs and the loggers"
-msgstr "Показати також P50, P99, SQL, найповільніші запити, запуски сервера, завдання cron і логери"
+msgid "Also show P50, P99, SQL, the slowest requests, responses with errors, server starts, scheduled jobs and the loggers"
+msgstr "Показати також P50, P99, SQL, найповільніші запити, відповіді з помилками, запуски сервера, завдання cron і логери"
 
 msgid "Make one report of all the logs"
 msgstr "Зробити один звіт з усіх логів"
@@ -913,8 +919,8 @@ msgstr "ЕНДПОІНТ"
 msgid "the period, databases, requests, errors and warnings"
 msgstr "період, бази, запити, помилки й попередження"
 
-msgid "what takes the most time"
-msgstr "що забирає найбільше часу"
+msgid "a detailed report, the most frequent requests first"
+msgstr "докладний звіт, найчастіші запити – першими"
 
 msgid "requests of every day, also of the first endpoints"
 msgstr "запити за кожен день, також для перших ендпоінтів"

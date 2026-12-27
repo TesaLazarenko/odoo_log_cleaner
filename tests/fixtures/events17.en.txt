@@ -15,7 +15,7 @@ Requests: 4
   Python and other      0.543     88%   0.136   0.134       –       –    0.223
   together              0.615    100%   0.154   0.151       –       –    0.249
 
-Endpoints by the number of requests, time in seconds
+Endpoints by total time, time in seconds
     #  requests  % time % SQL  queries    mean     P50     P95     P99  longest
     1         4    100%   12%       43   0.154   0.151       –       –    0.249  GET /web/login
 

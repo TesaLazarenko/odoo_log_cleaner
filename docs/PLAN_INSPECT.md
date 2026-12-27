@@ -973,9 +973,11 @@ struct Problem { count: u64, first: String, last: String }
 
 **Модуль у місці помилки.** Коли останній кадр не з бібліотеки належить самій Odoo, перед ним названо останній кадр
 модуля: `SerializationFailure у slow_demo/controllers/main.py (conflict), виникла в dist-packages/odoo/sql_db.py (execute)`.
-У тестових логах 17–20 модуль так додано до 66 із 985 traceback.
+У тестових логах 17–20 модуль так додано до 45 із 987 traceback.
 
 - Сама Odoo – файл у теці `odoo` або на одну теку глибше, крім `odoo/addons`: `odoo/http.py`, `odoo/service/model.py`.
-  Списку її частин немає.
+  Код у глибших теках Odoo 17–20 має лише `odoo/tools`, тому `odoo/tools` належить їй уся.
+- Модуль шукається лише в останньому traceback запису. Попередній («During handling of the above exception…») – про
+  інший виняток, і його модуль до останнього міг не призвести.
 - Модулем не вважаються `addons/base` і `models/ir_http.py`: через них проходить кожен запит.
 - Помилки з різних модулів тепер є різними типами. Межа у 120 знаків діє лише на текст помилки, а не на місце.

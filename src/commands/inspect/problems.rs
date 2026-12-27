@@ -59,7 +59,9 @@ fn with_place(kind: String, text: &str, language: Language) -> String {
     let Some(last) = last.or_else(|| frames().next()) else {
         return kind;
     };
-    let module = frames().find(Frame::is_in_module);
+    let last_traceback = text.rsplit(TRACEBACK).next().unwrap_or_default();
+    let mut callers = last_traceback.lines().rev().filter_map(Frame::read);
+    let module = callers.find(Frame::is_in_module);
     if let (true, Some(module)) = (last.is_in_core(), module) {
         let (module, place) = (module.name(), last.name());
         return tr!(for language, "{kind} in {module}, raised in {place}", kind, module, place);
@@ -111,11 +113,14 @@ impl<'a> Frame<'a> {
         }
     }
 
-    /// Tells whether this is Odoo itself: `odoo/http.py`, `odoo/service/model.py`.
+    /// Tells whether this is Odoo itself: `odoo/http.py`, `odoo/service/model.py` and all of
+    /// `odoo/tools`, the only part with code in deeper folders.
     fn is_in_core(&self) -> bool {
-        let inside = self.path.rsplit_once("/odoo/").map(|(_, inside)| inside);
-        inside
-            .is_some_and(|inside| !inside.starts_with("addons/") && inside.matches('/').count() < 2)
+        let Some((_, inside)) = self.path.rsplit_once("/odoo/") else {
+            return false;
+        };
+        let is_near = !inside.starts_with("addons/") && inside.matches('/').count() < 2;
+        is_near || inside.starts_with("tools/")
     }
 
     /// Tells whether this is a module, except the parts through which every request goes.
@@ -353,6 +358,20 @@ mod tests {
             (
                 [
                     own,
+                    "/opt/odoo/odoo/tools/safe_eval/evaluation.py\", line 9, in safe_eval",
+                ],
+                "shop/models/a.py (send), raised in tools/safe_eval/evaluation.py (safe_eval)",
+            ),
+            (
+                [
+                    "/opt/odoo/odoo/tools/safe_eval/evaluation.py\", line 9, in safe_eval",
+                    "/opt/odoo/odoo/orm/models.py\", line 9, in write",
+                ],
+                "odoo/orm/models.py (write)",
+            ),
+            (
+                [
+                    own,
                     "/venv/lib/python3.12/site-packages/odoo/addons/a/b.py\", line 9, in run",
                 ],
                 "addons/a/b.py (run)",
@@ -380,5 +399,15 @@ mod tests {
             let expected = format!("requests.exceptions.ConnectionError in {expected}");
             assert_eq!(found(&traceback(&frames)), expected);
         }
+    }
+
+    #[test]
+    fn the_module_is_from_the_last_traceback() {
+        let earlier = traceback(&["/opt/custom/shop/models/a.py\", line 5, in send"]);
+        let last = traceback(&["/opt/odoo/odoo/sql_db.py\", line 9, in borrow"]);
+        assert_eq!(
+            found(&(earlier + &last)),
+            "requests.exceptions.ConnectionError in odoo/odoo/sql_db.py (borrow)"
+        );
     }
 }

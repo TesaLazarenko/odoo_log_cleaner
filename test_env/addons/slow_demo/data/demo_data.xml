@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright 2026 Taras Shabaranskyi
+     License LGPL-3.0 (https://www.gnu.org/licenses/lgpl-3.0). -->
+<odoo>
+    <record id="counter" model="ir.config_parameter">
+        <field name="key">slow_demo.counter</field>
+        <field name="value">0</field>
+    </record>
+
+    <record id="cron_good" model="ir.cron">
+        <field name="name">Demo: it's a good job</field>
+        <field name="model_id" ref="base.model_res_partner"/>
+        <field name="state">code</field>
+        <field name="code">model.search_count([])</field>
+        <field name="interval_number">1</field>
+        <field name="interval_type">minutes</field>
+        <field name="active" eval="False"/>
+    </record>
+
+    <record id="cron_failing" model="ir.cron">
+        <field name="name">Demo: failing job</field>
+        <field name="model_id" ref="base.model_res_partner"/>
+        <field name="state">code</field>
+        <field name="code">raise UserError("Wrong data")</field>
+        <field name="interval_number">1</field>
+        <field name="interval_type">minutes</field>
+        <field name="active" eval="False"/>
+    </record>
+
+    <record id="cron_long" model="ir.cron">
+        <field name="name">Demo: long job</field>
+        <field name="model_id" ref="base.model_res_partner"/>
+        <field name="state">code</field>
+        <field name="code">env.cr.execute("SELECT pg_sleep(60)")</field>
+        <field name="interval_number">1</field>
+        <field name="interval_type">hours</field>
+        <field name="active" eval="False"/>
+    </record>
+</odoo>

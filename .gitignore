@@ -8,3 +8,5 @@
 /test_env/logs/
 /test_env/data/
 __pycache__/
+# Logs by which docs/PLAN_EVENTS.md is checked, and the scripts that made them
+/test_env/reference/

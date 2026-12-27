@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Manage the Odoo log lab: ./lab.sh {up|install|generate|amplify|report|stop|clean} [17 18 19 20]
+# Manage the Odoo log lab: ./lab.sh {up|install|generate|amplify|report|events|stop|clean} [17 18 19 20]
 set -euo pipefail
 cd "$(dirname "$0")"
 export LAB_UID=${LAB_UID:-$(id -u)} LAB_GID=${LAB_GID:-$(id -g)}
 
 usage() {
-    echo "Usage: $0 {up|install|generate|amplify|report|stop|clean} [17 18 19 20]" >&2
+    echo "Usage: $0 {up|install|generate|amplify|report|events|stop|clean} [17 18 19 20]" >&2
     exit 1
 }
 
@@ -100,6 +100,7 @@ case $command in
         ;;
     amplify) for version in "${versions[@]}"; do amplify "$version"; done ;;
     report) for version in "${versions[@]}"; do report "$version"; done ;;
+    events) for version in "${versions[@]}"; do ./events.sh "$version"; done ;;
     stop) docker compose stop ;;
     clean)
         docker compose down --volumes

@@ -189,9 +189,17 @@ impl Filter {
         self.since.is_some() || self.until.is_some()
     }
 
+    /// Tells whether the records are chosen only by their time, if they are chosen at all.
+    pub(crate) fn keeps_whole_periods(&self) -> bool {
+        !self.needs_text() && !self.needs_other_fields()
+    }
+
     pub(crate) fn needs_fields(&self) -> bool {
-        self.has_time()
-            || self.level.is_some()
+        self.has_time() || self.needs_other_fields()
+    }
+
+    fn needs_other_fields(&self) -> bool {
+        self.level.is_some()
             || !self.databases.is_empty()
             || !self.loggers.is_empty()
             || !self.pids.is_empty()

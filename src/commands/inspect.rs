@@ -1,14 +1,22 @@
 //! `olc inspect`: tells what the log is and what happens in it.
 //!
-//! The statistics are gathered from the masked text, so secrets cannot get into the report.
+//! The statistics are gathered from the masked text, so secrets cannot get into the report. Only
+//! with `--accounts` the logins and their addresses are read as they are.
 
+mod accounts;
+mod jobs;
 mod json;
+mod json_events;
 mod problems;
 mod report;
+mod report_accounts;
+mod report_events;
+mod server;
 mod stats;
 mod table;
 mod timing;
 
+use std::cmp::Reverse;
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -26,6 +34,8 @@ use crate::log::record::{Format, Layout};
 use crate::masking::engine::{Block, Engine};
 use crate::masking::mask::{Key, Mode};
 use crate::reading::source::Source;
+use jobs::Runs;
+use server::{OverLimit, Servers, Start, Tallies};
 use stats::{Order, Setup, Stats};
 
 #[derive(Debug, Args)]
@@ -55,13 +65,8 @@ pub(crate) struct Options {
         help = tr!("Order of the endpoints: number of requests, total time, P95 or the longest request")
     )]
     sort: Order,
-    #[arg(
-        long,
-        conflicts_with = "json",
-        help_heading = help::result(),
-        help = tr!("Also show P50, P99, SQL, the slowest requests and the loggers")
-    )]
-    details: bool,
+    #[command(flatten)]
+    extra: ExtraTables,
     #[arg(
         long,
         help_heading = help::result(),
@@ -73,7 +78,7 @@ pub(crate) struct Options {
         value_name = "N",
         default_value_t = 10,
         help_heading = help::result(),
-        help = tr!("How many lines to show in every table, except the periods")
+        help = tr!("How many lines to show in every table, except the periods and the server events")
     )]
     top: usize,
     #[arg(
@@ -97,35 +102,122 @@ pub(crate) struct Options {
     read: ReadOptions,
 }
 
+/// The tables that are shown only on request.
+#[derive(Debug, Args)]
+struct ExtraTables {
+    #[arg(
+        long,
+        conflicts_with = "json",
+        help_heading = help::result(),
+        help = tr!("Also show P50, P99, SQL, the slowest requests, server starts, scheduled jobs and \
+            the loggers")
+    )]
+    details: bool,
+    #[arg(
+        long,
+        conflicts_with = "endpoint",
+        help_heading = help::result(),
+        help = tr!("Also show who logged in and whose password was changed; logins and addresses \
+            are not hidden")
+    )]
+    accounts: bool,
+}
+
+/// Which records of a log the statistics have.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selection {
+    All,
+    /// All the records of some periods of time.
+    Periods,
+    Some,
+}
+
+impl Selection {
+    fn new(filter: &Filter, endpoint: Option<&str>) -> Self {
+        if endpoint.is_some() || !filter.keeps_whole_periods() {
+            Self::Some
+        } else if filter.is_empty() {
+            Self::All
+        } else {
+            Self::Periods
+        }
+    }
+}
+
 /// How to show the statistics.
 struct View {
     top: usize,
     order: Order,
     zone: TimeZone,
     has_details: bool,
-    is_filtered: bool,
+    selection: Selection,
     is_merged: bool,
+}
+
+impl View {
+    fn is_filtered(&self) -> bool {
+        self.selection != Selection::All
+    }
 }
 
 /// The statistics of a log or of several logs together.
 struct Report<'a> {
     stats: &'a Stats,
     view: &'a View,
+    /// Nothing where some of the records about the server may be left out.
+    servers: Option<Servers>,
+    events: Tallies,
     files: Vec<String>,
     format: String,
     bytes: u64,
 }
 
 impl<'a> Report<'a> {
-    fn new(stats: &'a Stats, view: &'a View, sources: &[Source], format: String) -> Self {
+    fn new(stats: &'a mut Stats, view: &'a View, sources: &[Source], format: String) -> Self {
         let files = sources.iter();
+        let mut events = std::mem::take(&mut stats.events);
+        let parts = stats.take_parts();
+        let mut servers = (view.selection != Selection::Some).then(|| Servers::new(parts));
+        if let Some(servers) = &mut servers {
+            events.append(&mut servers.events);
+        }
         Self {
             stats,
             view,
+            servers,
+            events,
             files: files.map(|own| own.path.display().to_string()).collect(),
             format,
             bytes: sources.iter().map(Source::size_at_opening).sum(),
         }
+    }
+
+    /// Returns the last starts of the server in the order of time.
+    fn last_starts(&self) -> &[Start] {
+        let starts = self.servers.as_ref().map(|own| own.starts.as_slice());
+        let starts = starts.unwrap_or_default();
+        let earlier = starts.len().saturating_sub(self.view.top);
+        starts.get(earlier..).unwrap_or_default()
+    }
+
+    /// Returns the addresses of the requests that were most often over the limit of time.
+    fn top_over_limit(&self) -> Vec<(&String, &OverLimit)> {
+        let all = self.servers.iter();
+        let mut rows: Vec<_> = all.flat_map(|own| &own.over_limit.known).collect();
+        rows.sort_by_key(|(_, own)| Reverse((own.requests.count, own.longest)));
+        rows.truncate(self.view.top);
+        rows
+    }
+
+    /// Returns the jobs that took the most time.
+    fn top_jobs(&self) -> Vec<(&(String, String), &Runs)> {
+        let mut rows: Vec<_> = self.stats.jobs.known.iter().collect();
+        let place = |(own, runs): &(&(String, String), &Runs)| {
+            (Reverse(runs.lengths.total()), own.1.clone())
+        };
+        rows.sort_by_cached_key(place);
+        rows.truncate(self.view.top);
+        rows
     }
 }
 
@@ -150,13 +242,14 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
         slowest: options.top,
         endpoint: options.endpoint.clone(),
         calendar,
+        has_accounts: options.extra.accounts,
     };
     let view = View {
         top: options.top,
         order: options.sort,
         zone,
-        has_details: options.details,
-        is_filtered: !filter.is_empty() || options.endpoint.is_some(),
+        has_details: options.extra.details,
+        selection: Selection::new(&filter, options.endpoint.as_deref()),
         is_merged: options.merge,
     };
     let mut engine = settings.engine(Mode::Redact, &Key::random()?)?;
@@ -169,10 +262,11 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
         let mut formats = Formats::default();
         for source in sources {
             let own = gather(&engine, source, &setup, options.read.threads())?;
-            formats.add(&own, source.layout, view.is_filtered);
-            stats.merge(own);
+            formats.add(&own, source.layout, view.is_filtered());
+            stats.merge_log(own);
         }
-        let report = Report::new(&stats, &view, sources, formats.joined());
+        let records = stats.records;
+        let report = Report::new(&mut stats, &view, sources, formats.joined());
         if options.json {
             writeln!(output, "{}", report.to_json())?;
         } else {
@@ -180,7 +274,7 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
                 writeln!(output)?;
             }
             report.print(output)?;
-            has_records |= stats.records > 0;
+            has_records |= records > 0;
         }
     }
     if has_records {
@@ -191,7 +285,7 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
 
 /// Tells how to get the tables that the reports do not have.
 fn print_advice(options: &Options, output: &mut dyn Write) -> Result<()> {
-    let details = (!options.details).then(|| tr!("More: --details."));
+    let details = (!options.extra.details).then(|| tr!("More: --details."));
     let periods = options.per.is_none();
     let periods = periods.then(|| tr!("By periods: --per hour, day, week or month"));
     let advice: Vec<&str> = details.into_iter().chain(periods).collect();
@@ -203,8 +297,12 @@ fn print_advice(options: &Options, output: &mut dyn Write) -> Result<()> {
 
 fn gather(engine: &Engine, source: &Source, setup: &Setup, threads: usize) -> Result<Stats> {
     let work = |block: &Block| {
-        let text = engine.clean(block, source.layout, |_, _| {});
         let mut stats = Stats::new(setup);
+        let text = engine.clean(block, source.layout, |start, _| {
+            if let Some(accounts) = &mut stats.accounts {
+                accounts.read(block, start, source.layout);
+            }
+        });
         stats.read(&text, source.layout);
         Ok(stats)
     };
@@ -213,6 +311,12 @@ fn gather(engine: &Engine, source: &Source, setup: &Setup, threads: usize) -> Re
         total.merge(stats);
         Ok(())
     })?;
+    let mut databases = total.databases.known.keys();
+    if let (Some(accounts), Some(name), None) =
+        (&mut total.accounts, databases.next(), databases.next())
+    {
+        accounts.set_database(name);
+    }
     Ok(total)
 }
 

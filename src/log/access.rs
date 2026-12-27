@@ -70,7 +70,7 @@ fn spent<'a>(mut columns: impl Iterator<Item = &'a str>) -> Option<Spent> {
     clippy::cast_sign_loss,
     reason = "the conversion of a float keeps it within the limits of the type"
 )]
-fn milliseconds(text: &str) -> Option<u32> {
+pub(super) fn milliseconds(text: &str) -> Option<u32> {
     let seconds: f64 = text.parse().ok()?;
     seconds
         .is_finite()

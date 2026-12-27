@@ -2,15 +2,20 @@
 
 use std::borrow::Borrow;
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map};
 
 use clap::ValueEnum;
 
+use super::accounts::Accounts;
+use super::jobs::Runs;
 use super::problems::{ProblemType, signature};
+use super::server::{self, Kind, Part, Sign, Tallies};
 use super::timing::{Lengths, Timing};
 use crate::language::Language;
 use crate::log::access::{Request, Spent};
 use crate::log::entry::{Entry, Topic};
+use crate::log::event::Event;
+use crate::log::job::Job;
 use crate::log::period::Calendar;
 use crate::log::record::{Layout, Records};
 use crate::log::time::timestamp;
@@ -34,6 +39,8 @@ pub(super) struct Setup {
     pub(super) slowest: usize,
     pub(super) endpoint: Option<String>,
     pub(super) calendar: Option<Calendar>,
+    /// Whether to gather the logins as they are, without masking.
+    pub(super) has_accounts: bool,
 }
 
 /// Values by names; new names over the limit are not remembered.
@@ -54,7 +61,7 @@ impl<Name, Value> Default for Names<Name, Value> {
 }
 
 impl<Name: Ord, Value: Default> Names<Name, Value> {
-    fn change<Key>(&mut self, name: &Key, change: impl FnOnce(&mut Value))
+    pub(super) fn change<Key>(&mut self, name: &Key, change: impl FnOnce(&mut Value))
     where
         Name: Borrow<Key>,
         Key: Ord + ToOwned<Owned = Name> + ?Sized,
@@ -68,7 +75,7 @@ impl<Name: Ord, Value: Default> Names<Name, Value> {
         }
     }
 
-    fn merge(&mut self, other: Self, combine: impl Fn(&mut Value, Value)) {
+    pub(super) fn merge(&mut self, other: Self, combine: impl Fn(&mut Value, Value)) {
         self.is_full |= other.is_full;
         for (name, new) in other.known {
             if let Some(value) = self.known.get_mut(&name) {
@@ -82,6 +89,24 @@ impl<Name: Ord, Value: Default> Names<Name, Value> {
     }
 }
 
+impl<Name: Ord, Value> Names<Name, Value> {
+    /// Changes the names; the values whose names become equal are combined.
+    pub(super) fn rename(
+        &mut self,
+        rename: impl Fn(Name) -> Name,
+        combine: impl Fn(&mut Value, Value),
+    ) {
+        for (name, new) in std::mem::take(&mut self.known) {
+            match self.known.entry(rename(name)) {
+                btree_map::Entry::Vacant(place) => {
+                    place.insert(new);
+                }
+                btree_map::Entry::Occupied(mut value) => combine(value.get_mut(), new),
+            }
+        }
+    }
+}
+
 /// The first and the last date of the records.
 #[derive(Default)]
 pub(super) struct Span {
@@ -90,7 +115,7 @@ pub(super) struct Span {
 }
 
 impl Span {
-    fn add(&mut self, stamp: &str) {
+    pub(super) fn add(&mut self, stamp: &str) {
         if self.first.is_empty() || *stamp < *self.first {
             stamp.clone_into(&mut self.first);
         }
@@ -99,7 +124,7 @@ impl Span {
         }
     }
 
-    fn merge(&mut self, other: &Self) {
+    pub(super) fn merge(&mut self, other: &Self) {
         if !other.first.is_empty() {
             self.add(&other.first);
             self.add(&other.last);
@@ -216,6 +241,15 @@ pub(super) struct Stats {
     pub(super) warnings: Problems,
     pub(super) has_requests_of_odoo_20: bool,
     pub(super) has_requests_before_odoo_20: bool,
+    /// The events that do not depend on the order of the records.
+    pub(super) events: Tallies,
+    /// The jobs by their database and name.
+    pub(super) jobs: Names<(String, String), Runs>,
+    pub(super) accounts: Option<Accounts>,
+    /// The other events in the order of the records.
+    signs: Vec<Sign>,
+    /// The events of the logs that are merged already.
+    parts: Vec<Part>,
     periods: BTreeMap<i64, Group>,
     last_minute: (String, Option<i64>),
 }
@@ -224,6 +258,7 @@ impl Stats {
     pub(super) fn new(setup: &Setup) -> Self {
         Self {
             setup: setup.clone(),
+            accounts: setup.has_accounts.then(|| Accounts::new(setup.slowest)),
             ..Self::default()
         }
     }
@@ -271,7 +306,11 @@ impl Stats {
             count(&mut self.logins, "failed");
         }
         self.add_problem(entry);
+        self.add_event(entry);
         if let Some(request) = &request {
+            if self.requests.count + self.connections == 0 {
+                self.add_sign(entry, Event::Request);
+            }
             count(&mut self.statuses, &request.status);
             self.connections += u64::from(request.is_connection());
         }
@@ -308,6 +347,33 @@ impl Stats {
         problems.change(&kind, |problem| {
             problem.count += 1;
             problem.span.add(&entry.stamp);
+        });
+    }
+
+    fn add_event(&mut self, entry: &Entry<'_>) {
+        if let Some(job) = Job::read(entry) {
+            let name = (entry.database.clone().into_owned(), job.name);
+            self.jobs.change(&name, |runs| runs.add(job.step));
+        }
+        let Some(event) = Event::read(entry) else {
+            return;
+        };
+        let (kind, length) = match event {
+            Event::Retry(length) => (Kind::TransactionRetry, Some(length)),
+            Event::GaveUp => (Kind::TransactionFailure, None),
+            Event::Registry(length) => (Kind::RegistryLoad, Some(length)),
+            Event::Module(length) => (Kind::ModuleUpdate, Some(length)),
+            _ => return self.add_sign(entry, event),
+        };
+        let tally = self.events.entry(kind).or_default();
+        tally.add(&entry.stamp, length.map(u64::from));
+    }
+
+    fn add_sign(&mut self, entry: &Entry<'_>, event: Event) {
+        self.signs.push(Sign {
+            stamp: entry.stamp.clone().into_owned(),
+            pid: entry.pid.clone().into_owned(),
+            event,
         });
     }
 
@@ -352,6 +418,21 @@ impl Stats {
         self.slowest.truncate(self.setup.slowest);
     }
 
+    /// Adds the statistics of another log.
+    pub(super) fn merge_log(&mut self, mut other: Self) {
+        let mut span = Span::default();
+        span.merge(&other.span);
+        let signs = std::mem::take(&mut other.signs);
+        self.parts.push(Part { span, signs });
+        self.merge(other);
+    }
+
+    /// Returns the events of every merged log, for the conclusions from their order.
+    pub(super) fn take_parts(&mut self) -> Vec<Part> {
+        std::mem::take(&mut self.parts)
+    }
+
+    /// Adds the statistics of the next part of the same log.
     pub(super) fn merge(&mut self, other: Self) {
         self.records += other.records;
         self.span.merge(&other.span);
@@ -379,6 +460,12 @@ impl Stats {
             .merge(other.warnings, |own, new| own.merge(&new));
         self.has_requests_of_odoo_20 |= other.has_requests_of_odoo_20;
         self.has_requests_before_odoo_20 |= other.has_requests_before_odoo_20;
+        server::merge(&mut self.events, &other.events);
+        self.jobs.merge(other.jobs, Runs::merge);
+        self.signs.extend(other.signs);
+        if let (Some(own), Some(new)) = (&mut self.accounts, other.accounts) {
+            own.merge(new);
+        }
         for (period, group) in other.periods {
             self.periods.entry(period).or_default().merge(group);
         }

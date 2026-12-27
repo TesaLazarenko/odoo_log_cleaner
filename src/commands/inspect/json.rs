@@ -48,6 +48,7 @@ impl Report<'_> {
             "error_types": stats.errors.known.len(),
             "warning_types": stats.warnings.known.len(),
             "problems": problems,
+            "accounts": self.accounts(),
             "periods": stats.setup.calendar.as_ref().map(|own| self.periods(own, &endpoints)),
         });
         let (key, names) = match self.files.as_slice() {
@@ -56,6 +57,7 @@ impl Report<'_> {
         };
         if let Some(report) = report.as_object_mut() {
             report.insert(key.to_owned(), names);
+            self.add_events(report);
         }
         report
     }
@@ -205,6 +207,6 @@ fn top_counts(counts: &Counts, top: usize) -> BTreeMap<&String, &u64> {
     clippy::cast_precision_loss,
     reason = "a sum of milliseconds is far below the limit of exact numbers"
 )]
-fn seconds(length: Option<u64>) -> Option<f64> {
+pub(super) fn seconds(length: Option<u64>) -> Option<f64> {
     length.map(|length| length as f64 / 1000.0)
 }

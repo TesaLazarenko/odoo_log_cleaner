@@ -93,13 +93,20 @@ const PAGES: &[Page] = &[
                 "olc inspect odoo.log --level warning --top 50",
                 mark!("only warnings and errors, up to 50 types"),
             ),
+            example(
+                "olc inspect odoo.log --accounts",
+                mark!("who logged in, when and from where, and whose password was changed"),
+            ),
         ],
         notes: &[
             mark!(
                 "The times of the report are in the zone of --tz; in JSON they are in UTC, except the \
                 periods."
             ),
-            mark!("The secrets in the report are masked. The original does not change."),
+            mark!(
+                "The secrets in the report are masked, except the logins and addresses of \
+                --accounts. The original does not change."
+            ),
             USUAL_CODES,
         ],
     },

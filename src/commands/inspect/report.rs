@@ -6,7 +6,7 @@ use jiff::tz::TimeZone;
 
 use super::Report;
 use super::problems::ProblemType;
-use super::stats::{Counts, Group, MOST_NAMES, Names, Order, Problem, largest};
+use super::stats::{Counts, Group, MOST_NAMES, Names, Order, Problem, Span, largest};
 use super::table::{Table, number, printable, text};
 use super::timing::{Lengths, Timing, percent};
 use crate::commands::grouped;
@@ -16,12 +16,12 @@ use crate::log::period::{Calendar, Step};
 use crate::log::time::timestamp;
 
 const PERIOD_COLUMNS: usize = 5;
-const TIME: &str = "%Y-%m-%d %H:%M:%S";
+pub(super) const TIME: &str = "%Y-%m-%d %H:%M:%S";
 
 impl Report<'_> {
     pub(super) fn print(&self, output: &mut dyn Write) -> Result<()> {
         self.print_header(output)?;
-        if self.stats.records == 0 && !self.view.is_filtered {
+        if self.stats.records == 0 && !self.view.is_filtered() {
             return Ok(());
         }
         self.print_requests(output)?;
@@ -29,15 +29,19 @@ impl Report<'_> {
         self.print_periods(output)?;
         self.print_periods_of_endpoints(output)?;
         self.print_databases(output)?;
+        self.print_events(output)?;
         let errors = |count, types| tr!("Errors: {count}, types: {types}", count, types);
         self.print_problems(&["ERROR", "CRITICAL"], errors, output)?;
         let warnings = |count, types| tr!("Warnings: {count}, types: {types}", count, types);
         self.print_problems(&["WARNING"], warnings, output)?;
         if self.view.has_details {
             self.print_slowest(output)?;
+            self.print_starts(output)?;
+            self.print_requests_over_limit(output)?;
+            self.print_jobs(output)?;
             self.print_loggers(output)?;
         }
-        Ok(())
+        self.print_accounts(output)
     }
 
     fn print_header(&self, output: &mut dyn Write) -> Result<()> {
@@ -93,7 +97,7 @@ impl Report<'_> {
         let stats = self.stats;
         let (requests, connections) = (&stats.requests, stats.connections);
         if requests.count + connections == 0 {
-            let text = if self.view.is_filtered {
+            let text = if self.view.is_filtered() {
                 tr!("Requests: none are selected")
             } else {
                 tr!("Requests: none; Odoo writes them at the level INFO")
@@ -288,7 +292,7 @@ impl Report<'_> {
             return;
         }
         let count = grouped(missing);
-        let text = if self.view.is_filtered {
+        let text = if self.view.is_filtered() {
             tr!("without selected records: {count}", count)
         } else {
             tr!("without records: {count}", count)
@@ -345,13 +349,6 @@ impl Report<'_> {
         if problems.known.is_empty() {
             return Ok(());
         }
-        let zone = &self.view.zone;
-        let year = |stamp| local(stamp, zone, "%Y");
-        let format = if year(&self.stats.span.first) == year(&self.stats.span.last) {
-            "%m-%d %H:%M"
-        } else {
-            "%Y-%m-%d %H:%M"
-        };
         let level = |name: &&str| self.stats.levels.known.get(*name).copied();
         let mut count = levels.iter().filter_map(level).sum::<u64>();
         writeln!(output, "\n{}", title(grouped(count), amount(problems)))?;
@@ -363,8 +360,7 @@ impl Report<'_> {
         let shown = largest(problems, self.view.top, |problem| problem.count);
         for (kind, Problem { count: own, span }) in &shown {
             count -= own;
-            let dates = [&span.first, &span.last].map(|stamp| local(stamp, zone, format));
-            let [first, last] = dates;
+            let [first, last] = self.dates(span);
             table.row(vec![grouped(*own), first, last], &name_of(kind));
         }
         if let Some(rest) = rest_of(problems, shown.len()) {
@@ -372,6 +368,18 @@ impl Report<'_> {
             table.row(vec![grouped(count)], &name);
         }
         table.print(output)
+    }
+
+    /// Shows when something happened first and last; the year is only where it matters.
+    pub(super) fn dates(&self, span: &Span) -> [String; 2] {
+        let zone = &self.view.zone;
+        let year = |stamp| local(stamp, zone, "%Y");
+        let format = if year(&self.stats.span.first) == year(&self.stats.span.last) {
+            "%m-%d %H:%M"
+        } else {
+            "%Y-%m-%d %H:%M"
+        };
+        [&span.first, &span.last].map(|stamp| local(stamp, zone, format))
     }
 
     fn print_slowest(&self, output: &mut dyn Write) -> Result<()> {
@@ -462,7 +470,7 @@ fn percentiles(lengths: &Lengths) -> [String; 3] {
     [50, 95, 99].map(|percent| seconds(lengths.percentile(percent)))
 }
 
-fn seconds(length: Option<u64>) -> String {
+pub(super) fn seconds(length: Option<u64>) -> String {
     length.map_or_else(
         || "–".to_owned(),
         |length| format!("{}.{:03}", grouped(length / 1000), length % 1000),
@@ -487,7 +495,7 @@ fn zone_name(zone: &TimeZone) -> &str {
 }
 
 /// Shows the date of a record in the time zone of the report.
-fn local(stamp: &str, zone: &TimeZone, format: &str) -> String {
+pub(super) fn local(stamp: &str, zone: &TimeZone, format: &str) -> String {
     timestamp(stamp).map_or_else(
         || printable(stamp),
         |moment| {
@@ -509,12 +517,12 @@ fn listed(counts: &Counts, between: &str) -> String {
 }
 
 /// Tells how many names there are.
-fn amount<Name, Value>(names: &Names<Name, Value>) -> String {
+pub(super) fn amount<Name, Value>(names: &Names<Name, Value>) -> String {
     rest_of(names, 0).unwrap_or_else(|| "0".to_owned())
 }
 
 /// Tells how many names are left after the shown ones, or nothing if all are shown.
-fn rest_of<Name, Value>(names: &Names<Name, Value>, shown: usize) -> Option<String> {
+pub(super) fn rest_of<Name, Value>(names: &Names<Name, Value>, shown: usize) -> Option<String> {
     if names.is_full {
         let count = grouped((MOST_NAMES - shown.min(MOST_NAMES)) as u64);
         return Some(tr!("more than {count}", count));

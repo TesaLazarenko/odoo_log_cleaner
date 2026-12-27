@@ -1,0 +1,111 @@
+2026-12-26 19:20:43,564 1 INFO ? odoo: Odoo version 19.0-20261102 
+2026-12-26 19:20:43,981 1 INFO ? odoo.service.server: HTTP service (werkzeug) running on 0.0.0.0:8069 
+2026-12-26 19:20:44,317 1 INFO e19 odoo.registry: Registry loaded in 0.337s 
+2026-12-26 19:20:44,334 32 INFO e19 odoo.service.server: Worker WorkerHTTP (32) alive 
+2026-12-26 19:20:44,337 33 INFO e19 odoo.service.server: Worker WorkerHTTP (33) alive 
+2026-12-26 19:20:44,342 37 INFO e19 odoo.service.server: Worker WorkerCron (37) alive 
+2026-12-26 19:20:44,569 32 INFO e19 werkzeug: 127.0.0.1 - - [26/Dec/2026 19:20:44] "GET /web/login HTTP/1.1" 200 - 54 0.026 0.205
+2026-12-26 19:20:44,691 32 INFO e19 werkzeug: 127.0.0.1 - - [26/Dec/2026 19:20:44] "GET /web/login HTTP/1.1" 200 - 5 0.005 0.023
+2026-12-26 19:20:44,865 35 INFO ? odoo: Odoo version 19.0-20261102 
+2026-12-26 19:20:45,465 35 INFO e19 odoo.registry: Registry loaded in 0.262s 
+2026-12-26 19:20:48,728 33 INFO e19 odoo.service.server: Worker (33) exiting. request_count: 25, registry count: 1. 
+2026-12-26 19:20:49,005 324 INFO e19 odoo.service.server: Worker WorkerHTTP (324) alive 
+2026-12-26 19:20:49,281 32 INFO e19 odoo.service.server: Worker (32) exiting. request_count: 25, registry count: 1. 
+2026-12-26 19:20:49,549 350 INFO e19 odoo.service.server: Worker WorkerHTTP (350) alive 
+2026-12-26 19:20:55,509 350 INFO e19 odoo.service.server: Worker (350) CPU time limit (4) reached. 
+2026-12-26 19:20:55,519 350 ERROR e19 odoo.service.server: Worker (350) Exception occurred, exiting... 
+2026-12-26 19:20:55,862 418 INFO e19 odoo.service.server: Worker WorkerHTTP (418) alive 
+2026-12-26 19:21:07,922 1 ERROR e19 odoo.service.server: WorkerCron (37) timeout after 20s 
+2026-12-26 19:21:07,922 1 ERROR e19 odoo.service.server: WorkerHTTP (324) timeout after 12s 
+2026-12-26 19:21:07,938 426 INFO e19 odoo.service.server: Worker WorkerHTTP (426) alive 
+2026-12-26 19:21:07,943 428 INFO e19 odoo.service.server: Worker WorkerCron (428) alive 
+2026-12-26 19:21:09,353 426 INFO e19 odoo.service.model: SERIALIZATION_FAILURE, 4 tries left, try again in 0.8824 sec... 
+2026-12-26 19:21:11,246 426 INFO e19 odoo.service.model: SERIALIZATION_FAILURE, 3 tries left, try again in 2.2542 sec... 
+2026-12-26 19:21:30,772 1 ERROR e19 odoo.service.server: WorkerCron (428) timeout after 20s 
+2026-12-26 19:21:30,796 454 INFO e19 odoo.service.server: Worker WorkerCron (454) alive 
+2026-12-26 19:21:51,834 1 ERROR e19 odoo.service.server: WorkerCron (454) timeout after 20s 
+2026-12-26 19:21:51,850 456 INFO e19 odoo.service.server: Worker WorkerCron (456) alive 
+2026-12-26 19:22:14,817 1 ERROR e19 odoo.service.server: WorkerCron (456) timeout after 20s 
+2026-12-26 19:22:14,828 458 INFO e19 odoo.service.server: Worker WorkerCron (458) alive 
+2026-12-26 19:22:35,876 1 ERROR e19 odoo.service.server: WorkerCron (458) timeout after 20s 
+2026-12-26 19:22:35,889 460 INFO e19 odoo.service.server: Worker WorkerCron (460) alive 
+2026-12-26 19:22:55,098 468 INFO e19 odoo.service.server: Worker WorkerHTTP (468) alive 
+2026-12-26 19:22:58,857 1 ERROR e19 odoo.service.server: WorkerCron (460) timeout after 20s 
+2026-12-26 19:22:58,871 470 INFO e19 odoo.service.server: Worker WorkerCron (470) alive 
+2026-12-26 19:23:01,228 1 INFO e19 odoo.service.server: Reloading server 
+2026-12-26 19:23:01,754 1 INFO ? odoo: Odoo version 19.0-20261102 
+2026-12-26 19:23:02,071 1 INFO ? odoo.service.server: HTTP service (werkzeug) running on 0.0.0.0:8069 
+2026-12-26 19:23:02,336 1 INFO e19 odoo.registry: Registry loaded in 0.264s 
+2026-12-26 19:23:02,349 475 INFO e19 odoo.service.server: Worker WorkerHTTP (475) alive 
+2026-12-26 19:23:02,353 476 INFO e19 odoo.service.server: Worker WorkerHTTP (476) alive 
+2026-12-26 19:23:02,357 480 INFO e19 odoo.service.server: Worker WorkerCron (480) alive 
+2026-12-26 19:23:02,434 472 INFO e19 odoo.service.server: New server has started 
+2026-12-26 19:23:02,434 472 INFO e19 odoo.service.server: Stopping workers gracefully 
+2026-12-26 19:23:02,434 468 INFO e19 odoo.service.server: Worker (468) exiting. request_count: 0, registry count: 1. 
+2026-12-26 19:23:02,434 426 INFO e19 odoo.service.server: Worker (426) exiting. request_count: 1, registry count: 1. 
+2026-12-26 19:23:02,534 470 INFO e19 odoo.service.server: Worker (470) exiting. request_count: 0, registry count: 1. 
+2026-12-26 19:23:02,736 478 INFO ? odoo: Odoo version 19.0-20261102 
+2026-12-26 19:23:03,205 478 INFO e19 odoo.registry: Registry loaded in 0.208s 
+2026-12-26 19:23:13,487 1 INFO e19 odoo.service.server: Stopping workers gracefully 
+2026-12-26 19:23:13,488 475 INFO e19 odoo.service.server: Worker (475) exiting. request_count: 0, registry count: 1. 
+2026-12-26 19:23:13,488 476 INFO e19 odoo.service.server: Worker (476) exiting. request_count: 1, registry count: 1. 
+2026-12-26 19:23:13,588 480 INFO e19 odoo.service.server: Worker (480) exiting. request_count: 0, registry count: 1. 
+2026-12-26 19:35:56,979 1 INFO ? odoo: Odoo version 19.0-20261102 
+2026-12-26 19:35:57,495 1 INFO ? odoo.service.server: HTTP service (werkzeug) running on bcc7ac827f2c:8069 
+2026-12-26 19:35:57,887 1 INFO e19 odoo.registry: Registry loaded in 0.390s 
+2026-12-26 19:35:58,069 1 INFO e19 werkzeug: 127.0.0.1 - - [26/Dec/2026 19:35:58] "GET /web/login HTTP/1.1" 200 - 54 0.031 0.429
+2026-12-26 19:36:57,888 1 WARNING e19 odoo.service.server: Thread <Thread(odoo.service.http.request.127356419413696, started 127356419413696)> virtual real time limit (59/15s) reached. 
+2026-12-26 19:36:57,896 1 INFO e19 odoo.service.server: Dumping stacktrace of limit exceeding threads before reloading 
+2026-12-26 19:36:57,901 1 INFO e19 odoo.tools.misc: 
+# Thread: <Thread(odoo.service.http.request.127356419413696, started 127356419413696)> (db:e19) (uid:3) (url:http://localhost:8069/slow/sleep?s=100) (qc:3 qt:0.002 pt:59.747)
+2026-12-26 19:36:57,902 1 INFO e19 odoo.service.server: Initiating server reload 
+2026-12-26 19:36:58,798 1 INFO ? odoo: Odoo version 19.0-20261102 
+2026-12-26 19:36:59,331 1 INFO ? odoo.service.server: HTTP service (werkzeug) running on bcc7ac827f2c:8069 
+2026-12-26 19:36:59,685 1 INFO e19 odoo.registry: Registry loaded in 0.353s 
+2026-12-26 19:37:03,551 1 INFO e19 werkzeug: 127.0.0.1 - - [26/Dec/2026 19:37:03] "GET /web/login HTTP/1.1" 200 - 54 0.035 0.196
+2026-12-26 19:37:07,782 1 INFO ? odoo: Odoo version 19.0-20261102 
+2026-12-26 19:37:12,602 1 INFO e19 odoo.registry: Registry loaded in 4.227s 
+2026-12-26 19:37:12,602 1 INFO e19 odoo.service.server: Initiating shutdown 
+2026-12-26 19:37:14,209 1 INFO ? odoo: Odoo version 19.0-20261102 
+2026-12-26 19:37:14,798 1 INFO ? odoo.service.server: HTTP service (werkzeug) running on 0.0.0.0:8069 
+2026-12-26 19:37:18,061 1 INFO e19 odoo.registry: Registry loaded in 3.263s 
+2026-12-26 19:37:18,061 1 INFO e19 odoo.service.server: Stopping workers gracefully 
+2026-12-26 19:37:19,272 1 INFO ? odoo: Odoo version 19.0-20261102 
+2026-12-26 19:37:19,592 1 INFO ? odoo.service.server: HTTP service (werkzeug) running on 0.0.0.0:8069 
+2026-12-26 19:37:19,849 1 INFO e19 odoo.registry: Registry loaded in 0.257s 
+2026-12-26 19:37:19,863 26 INFO e19 odoo.service.server: Worker WorkerHTTP (26) alive 
+2026-12-26 19:37:19,867 27 INFO e19 odoo.service.server: Worker WorkerHTTP (27) alive 
+2026-12-26 19:37:19,872 30 INFO e19 odoo.service.server: Worker WorkerHTTP (30) alive 
+2026-12-26 19:37:19,877 33 INFO e19 odoo.service.server: Worker WorkerCron (33) alive 
+2026-12-26 19:37:19,882 34 INFO e19 odoo.service.server: Worker WorkerCron (34) alive 
+2026-12-26 19:37:20,300 31 INFO ? odoo: Odoo version 19.0-20261102 
+2026-12-26 19:37:20,782 63 INFO e19 odoo.service.server: Worker WorkerHTTP (63) alive 
+2026-12-26 19:37:20,923 31 INFO e19 odoo.registry: Registry loaded in 0.261s 
+2026-12-26 19:37:29,535 1 INFO e19 odoo.service.server: Stopping workers gracefully 
+2026-12-26 19:37:29,535 26 INFO e19 odoo.service.server: Worker (26) exiting. request_count: 4, registry count: 1. 
+2026-12-26 19:37:29,535 30 INFO e19 odoo.service.server: Worker (30) exiting. request_count: 1, registry count: 1. 
+2026-12-26 19:37:29,536 63 INFO e19 odoo.service.server: Worker (63) exiting. request_count: 3, registry count: 1. 
+2026-12-26 19:37:29,566 33 INFO e19 odoo.service.server: Worker (33) exiting. request_count: 0, registry count: 1. 
+2026-12-26 19:37:29,576 34 INFO e19 odoo.service.server: Worker (34) exiting. request_count: 0, registry count: 1. 
+2026-12-26 20:33:16,030 1 INFO a19 odoo.addons.base.models.res_users: Login successful for login:anna@acme.example from 127.0.0.1 
+2026-12-26 20:33:17,048 1 INFO a19 odoo.addons.base.models.res_users: Login failed for login:anna@acme.example from 127.0.0.1 
+2026-12-26 20:33:17,108 1 INFO a19 odoo.addons.base.models.res_users: Login failed for login:Anna-pass-1 from 127.0.0.1 
+2026-12-26 20:33:17,551 1 INFO a19 odoo.addons.base.models.res_users: Login successful for login:kate o'neil from 127.0.0.1 
+2026-12-26 20:33:18,011 1 INFO a19 odoo.addons.base.models.res_users: Password change for 'anna@acme.example' (#5) by 'anna@acme.example' (#5) from 127.0.0.1 
+2026-12-26 20:33:18,910 1 INFO a19 odoo.addons.base.models.res_users: Login successful for login:admin from 127.0.0.1 
+2026-12-26 20:33:19,039 1 INFO a19 odoo.addons.base.models.res_users: Password change for 'bob@acme.example' (#6) by 'admin' (#2) from 127.0.0.1 
+2026-12-26 20:33:20,361 1 INFO a19 odoo.addons.base.models.res_users: Login successful for login:bob@acme.example from 127.0.0.1 
+2026-12-26 20:33:20,553 1 INFO a19 odoo.addons.auth_signup.models.res_users: Password reset email sent for user <anna@acme.example> to <anna@acme.example> 
+2026-12-26 20:33:21,115 1 INFO None odoo.addons.base.models.res_users: Login successful for login:anna@acme.example from n/a 
+2026-12-26 20:33:21,563 1 INFO None odoo.addons.base.models.res_users: Login failed for login:anna@acme.example from n/a 
+2026-12-26 20:33:21,979 1 INFO None odoo.addons.base.models.res_users: Login successful for login:admin from n/a 
+2026-12-26 20:33:25,474 1 INFO a19 odoo.addons.base.models.res_users: Login successful for login:anna@acme.example from 127.0.0.1 
+2026-12-26 20:33:30,629 1 INFO a19 odoo.addons.base.models.res_users: Login successful for login:anna@acme.example from 127.0.0.1 
+2026-12-26 20:33:30,809 1 INFO a19 odoo.addons.auth_totp.models.res_users: 2FA check: FAIL for res.users(5,) 'anna@acme.example' 
+2026-12-26 20:33:32,910 1 INFO a19 odoo.addons.base.models.res_users: Login successful for login:kate o'neil from 127.0.0.1 
+2026-12-26 20:33:33,141 1 INFO a19 odoo.addons.auth_totp_mail.models.res_users: 2FA check (mail): FAIL for res.users(7,) "kate o'neil" 
+2026-12-26 20:33:34,452 1 INFO a19 odoo.addons.base.models.res_users: Login failed for login:bob@acme.example from 127.0.0.1 
+2026-12-26 20:33:35,200 1 INFO a19 odoo.addons.base.models.res_users: Login failed for login:bob@acme.example from 127.0.0.1 
+2026-12-26 20:33:40,846 1 WARNING a19 odoo.addons.base.models.res_users: Login attempt ignored for 127.0.0.1 (user 'bob@acme.example') on a19: 10 failures since last success, last failure at 2026-12-26 20:33:40.770315. You can configure the number of login failures before a user is put on cooldown as well as the duration in the System Parameters. Disable this feature by setting "base.login_cooldown_after" to 0. 
+2026-12-26 20:33:40,929 1 WARNING a19 odoo.addons.base.models.res_users: Login attempt ignored for 127.0.0.1 (user 'bob@acme.example') on a19: 10 failures since last success, last failure at 2026-12-26 20:33:40.770315. You can configure the number of login failures before a user is put on cooldown as well as the duration in the System Parameters. Disable this feature by setting "base.login_cooldown_after" to 0. 
+2026-12-26 20:33:41,005 1 WARNING a19 odoo.addons.base.models.res_users: Login attempt ignored for 127.0.0.1 (user 'bob@acme.example') on a19: 10 failures since last success, last failure at 2026-12-26 20:33:40.770315. You can configure the number of login failures before a user is put on cooldown as well as the duration in the System Parameters. Disable this feature by setting "base.login_cooldown_after" to 0. 

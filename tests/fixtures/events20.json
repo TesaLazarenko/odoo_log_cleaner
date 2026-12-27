@@ -1,0 +1,461 @@
+{
+ "accounts": {
+  "blocked": 3,
+  "count": 4,
+  "last_logins": [
+   {
+    "address": "127.0.0.1",
+    "database": "a20",
+    "login": "anna@acme.example",
+    "time": "2026-12-26 20:33:16,544"
+   },
+   {
+    "address": "127.0.0.1",
+    "database": "a20",
+    "login": "kate o'neil",
+    "time": "2026-12-26 20:33:18,077"
+   },
+   {
+    "address": "127.0.0.1",
+    "database": "a20",
+    "login": "admin",
+    "time": "2026-12-26 20:33:19,591"
+   },
+   {
+    "address": "127.0.0.1",
+    "database": "a20",
+    "login": "bob@acme.example",
+    "time": "2026-12-26 20:33:21,516"
+   },
+   {
+    "address": null,
+    "database": "a20",
+    "login": "anna@acme.example",
+    "time": "2026-12-26 20:33:22,166"
+   },
+   {
+    "address": null,
+    "database": "a20",
+    "login": "admin",
+    "time": "2026-12-26 20:33:23,112"
+   },
+   {
+    "address": "127.0.0.1",
+    "database": "a20",
+    "login": "anna@acme.example",
+    "time": "2026-12-26 20:33:27,441"
+   },
+   {
+    "address": "127.0.0.1",
+    "database": "a20",
+    "login": "anna@acme.example",
+    "time": "2026-12-26 20:33:33,945"
+   },
+   {
+    "address": "127.0.0.1",
+    "database": "a20",
+    "login": "kate o'neil",
+    "time": "2026-12-26 20:33:36,181"
+   }
+  ],
+  "list": [
+   {
+    "addresses": 1,
+    "by_api": 1,
+    "database": "a20",
+    "failed": 2,
+    "first": "2026-12-26 20:33:16,544",
+    "last": "2026-12-26 20:33:33,945",
+    "login": "anna@acme.example",
+    "successful": 4,
+    "wrong_code": 1
+   },
+   {
+    "addresses": 1,
+    "by_api": 1,
+    "database": "a20",
+    "failed": 0,
+    "first": "2026-12-26 20:33:19,591",
+    "last": "2026-12-26 20:33:23,112",
+    "login": "admin",
+    "successful": 2,
+    "wrong_code": 0
+   },
+   {
+    "addresses": 1,
+    "by_api": 0,
+    "database": "a20",
+    "failed": 0,
+    "first": "2026-12-26 20:33:18,077",
+    "last": "2026-12-26 20:33:36,181",
+    "login": "kate o'neil",
+    "successful": 2,
+    "wrong_code": 1
+   },
+   {
+    "addresses": 1,
+    "by_api": 0,
+    "database": "a20",
+    "failed": 2,
+    "first": "2026-12-26 20:33:21,516",
+    "last": "2026-12-26 20:33:21,516",
+    "login": "bob@acme.example",
+    "successful": 1,
+    "wrong_code": 0
+   }
+  ],
+  "other_failed": 1,
+  "passwords": [
+   {
+    "author": "anna@acme.example",
+    "database": "a20",
+    "event": "change",
+    "login": "anna@acme.example",
+    "time": "2026-12-26 20:33:18,630"
+   },
+   {
+    "author": "admin",
+    "database": "a20",
+    "event": "change",
+    "login": "bob@acme.example",
+    "time": "2026-12-26 20:33:20,168"
+   },
+   {
+    "author": null,
+    "database": "a20",
+    "event": "reset_email",
+    "login": "anna@acme.example",
+    "time": "2026-12-26 20:33:21,760"
+   }
+  ],
+  "passwords_changed": 2,
+  "reset_emails": 1
+ },
+ "by_database": [
+  {
+   "database": "e20",
+   "errors": 8,
+   "max_seconds": 100.012,
+   "p95_seconds": null,
+   "python_seconds": 100.481,
+   "records": 73,
+   "requests": 4,
+   "sql_seconds": 0.078,
+   "total_seconds": 100.559,
+   "warnings": 0
+  },
+  {
+   "database": "a20",
+   "errors": 0,
+   "max_seconds": null,
+   "p95_seconds": null,
+   "python_seconds": null,
+   "records": 22,
+   "requests": 0,
+   "sql_seconds": null,
+   "total_seconds": null,
+   "warnings": 3
+  },
+  {
+   "database": null,
+   "errors": 0,
+   "max_seconds": null,
+   "p95_seconds": null,
+   "python_seconds": null,
+   "records": 16,
+   "requests": 0,
+   "sql_seconds": null,
+   "total_seconds": null,
+   "warnings": 0
+  }
+ ],
+ "bytes": 12336,
+ "databases": {
+  "a20": 22,
+  "e20": 73
+ },
+ "error_types": 3,
+ "errors": {
+  "Worker WorkerHTTP (N): uncaught error in main loop, exiting...": 1,
+  "WorkerCron (N) timeout after Ns": 6,
+  "WorkerHTTP (N) timeout after Ns": 1
+ },
+ "events": [
+  {
+   "count": 4,
+   "event": "server_start",
+   "first": "2026-12-26 19:20:44,144",
+   "last": "2026-12-26 19:37:53,452",
+   "seconds": 762.053
+  },
+  {
+   "count": 1,
+   "event": "server_stop",
+   "first": "2026-12-26 19:38:03,432",
+   "last": "2026-12-26 19:38:03,432",
+   "seconds": null
+  },
+  {
+   "count": 1,
+   "event": "worker_time_limit",
+   "first": "2026-12-26 19:21:08,507",
+   "last": "2026-12-26 19:21:08,507",
+   "seconds": null
+  },
+  {
+   "count": 6,
+   "event": "cron_worker_time_limit",
+   "first": "2026-12-26 19:21:04,503",
+   "last": "2026-12-26 19:22:53,006",
+   "seconds": null
+  },
+  {
+   "count": 1,
+   "event": "worker_cpu_limit",
+   "first": "2026-12-26 19:20:56,118",
+   "last": "2026-12-26 19:20:56,118",
+   "seconds": null
+  },
+  {
+   "count": 1,
+   "event": "worker_lost",
+   "first": "2026-12-26 19:22:57,199",
+   "last": "2026-12-26 19:22:57,199",
+   "seconds": null
+  },
+  {
+   "count": 9,
+   "event": "registry_load",
+   "first": "2026-12-26 19:20:44,465",
+   "last": "2026-12-26 19:37:54,609",
+   "seconds": 4.464
+  },
+  {
+   "count": 3,
+   "event": "transaction_retry",
+   "first": "2026-12-26 19:21:10,018",
+   "last": "2026-12-26 19:21:13,182",
+   "seconds": 3.621
+  }
+ ],
+ "file": "events20.log",
+ "first": "2026-12-26 19:20:43,612",
+ "format": "text log of Odoo 20",
+ "job_names": 1,
+ "jobs": [
+  {
+   "database": "e20",
+   "failures": 0,
+   "max_seconds": null,
+   "mean_seconds": null,
+   "name": "Base: Auto-vacuum internal data",
+   "runs": 4,
+   "timed": 0,
+   "total_seconds": null,
+   "unfinished": 4
+  }
+ ],
+ "last": "2026-12-26 20:33:43,287",
+ "levels": {
+  "CRITICAL": 1,
+  "ERROR": 7,
+  "INFO": 100,
+  "WARNING": 3
+ },
+ "loggers": {
+  "odoo": 9,
+  "odoo.addons.base.models.ir_cron": 4,
+  "odoo.addons.base.models.res_users": 19,
+  "odoo.http": 3,
+  "odoo.http.server": 4,
+  "odoo.registry": 9,
+  "odoo.service.server": 5,
+  "odoo.service.server.PreforkServer": 14,
+  "odoo.service.server.WorkerCron": 14,
+  "odoo.service.server.WorkerHTTP": 23
+ },
+ "logins": {
+  "failed": 5,
+  "successful": 9
+ },
+ "over_time_limit": [
+  {
+   "count": 1,
+   "first": "2026-12-26 19:21:08,510",
+   "last": "2026-12-26 19:21:08,510",
+   "max_seconds": 12.014,
+   "route": "/slow/sleep"
+  }
+ ],
+ "over_time_limit_routes": 1,
+ "periods": null,
+ "problems": [
+  {
+   "count": 6,
+   "first": "2026-12-26 19:21:04,503",
+   "last": "2026-12-26 19:22:53,006",
+   "level": "ERROR",
+   "logger": "odoo.service.server.PreforkServer",
+   "text": "WorkerCron (N) timeout after Ns"
+  },
+  {
+   "count": 1,
+   "first": "2026-12-26 19:20:56,129",
+   "last": "2026-12-26 19:20:56,129",
+   "level": "CRITICAL",
+   "logger": "odoo.service.server.PreforkServer",
+   "text": "Worker WorkerHTTP (N): uncaught error in main loop, exiting..."
+  },
+  {
+   "count": 1,
+   "first": "2026-12-26 19:21:08,507",
+   "last": "2026-12-26 19:21:08,507",
+   "level": "ERROR",
+   "logger": "odoo.service.server.PreforkServer",
+   "text": "WorkerHTTP (N) timeout after Ns"
+  },
+  {
+   "count": 3,
+   "first": "2026-12-26 20:33:43,139",
+   "last": "2026-12-26 20:33:43,287",
+   "level": "WARNING",
+   "logger": "odoo.addons.base.models.res_users",
+   "text": "Login attempt ignored for N.N.N.N (user '[EMAIL]') on a20: N failures since last success, last failure at N-N-N "
+  }
+ ],
+ "processes": 27,
+ "records": 111,
+ "requests": {
+  "all": {
+   "max_seconds": 100.012,
+   "mean_seconds": 25.14,
+   "p50_seconds": 0.228,
+   "p95_seconds": null,
+   "p99_seconds": null,
+   "total_seconds": 100.559
+  },
+  "connections": 0,
+  "count": 4,
+  "endpoints": 2,
+  "mean_queries": 39,
+  "python": {
+   "max_seconds": 100.01,
+   "mean_seconds": 25.12,
+   "p50_seconds": 0.19,
+   "p95_seconds": null,
+   "p99_seconds": null,
+   "total_seconds": 100.481
+  },
+  "sql": {
+   "max_seconds": 0.038,
+   "mean_seconds": 0.02,
+   "p50_seconds": 0.005,
+   "p95_seconds": null,
+   "p99_seconds": null,
+   "total_seconds": 0.078
+  },
+  "timed": 4
+ },
+ "routes": [
+  {
+   "count": 3,
+   "max_seconds": 0.29,
+   "mean_queries": 50,
+   "mean_seconds": 0.182,
+   "p50_seconds": 0.228,
+   "p95_seconds": null,
+   "p99_seconds": null,
+   "python_seconds": 0.471,
+   "route": "GET /web/login",
+   "sql_seconds": 0.076,
+   "timed": 3,
+   "total_seconds": 0.547
+  },
+  {
+   "count": 1,
+   "max_seconds": 100.012,
+   "mean_queries": 4,
+   "mean_seconds": 100.012,
+   "p50_seconds": 100.012,
+   "p95_seconds": null,
+   "p99_seconds": null,
+   "python_seconds": 100.01,
+   "route": "GET /slow/sleep",
+   "sql_seconds": 0.002,
+   "timed": 1,
+   "total_seconds": 100.012
+  }
+ ],
+ "slowest": [
+  {
+   "python_seconds": 100.01,
+   "queries": 4,
+   "route": "GET /slow/sleep",
+   "seconds": 100.012,
+   "sql_seconds": 0.002,
+   "time": "2026-12-26 19:37:38,462"
+  },
+  {
+   "python_seconds": 0.257,
+   "queries": 72,
+   "route": "GET /web/login",
+   "seconds": 0.29,
+   "sql_seconds": 0.033,
+   "time": "2026-12-26 19:20:44,772"
+  },
+  {
+   "python_seconds": 0.19,
+   "queries": 72,
+   "route": "GET /web/login",
+   "seconds": 0.228,
+   "sql_seconds": 0.038,
+   "time": "2026-12-26 19:35:58,380"
+  },
+  {
+   "python_seconds": 0.024,
+   "queries": 7,
+   "route": "GET /web/login",
+   "seconds": 0.029,
+   "sql_seconds": 0.005,
+   "time": "2026-12-26 19:20:44,886"
+  }
+ ],
+ "starts": [
+  {
+   "reason": "first",
+   "seconds_without_server": null,
+   "time": "2026-12-26 19:20:44,144"
+  },
+  {
+   "reason": "reload",
+   "seconds_without_server": null,
+   "time": "2026-12-26 19:23:03,983"
+  },
+  {
+   "reason": "command",
+   "seconds_without_server": 762.053,
+   "time": "2026-12-26 19:35:57,618"
+  },
+  {
+   "reason": "no_record",
+   "seconds_without_server": null,
+   "time": "2026-12-26 19:37:53,452"
+  }
+ ],
+ "statuses": {
+  "200": 4
+ },
+ "stops": [
+  {
+   "reason": "command",
+   "time": "2026-12-26 19:38:03,432"
+  }
+ ],
+ "topics": {
+  "HTTP": 4,
+  "cron": 18,
+  "logins": 17,
+  "mail": 1
+ },
+ "warning_types": 1
+}

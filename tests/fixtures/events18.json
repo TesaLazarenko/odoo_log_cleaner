@@ -1,0 +1,467 @@
+{
+ "accounts": {
+  "blocked": 3,
+  "count": 4,
+  "last_logins": [
+   {
+    "address": "127.0.0.1",
+    "database": "a18",
+    "login": "kate o'neil",
+    "time": "2026-12-26 20:33:20,793"
+   },
+   {
+    "address": "127.0.0.1",
+    "database": "a18",
+    "login": "admin",
+    "time": "2026-12-26 20:33:22,190"
+   },
+   {
+    "address": "127.0.0.1",
+    "database": "a18",
+    "login": "bob@acme.example",
+    "time": "2026-12-26 20:33:23,759"
+   },
+   {
+    "address": null,
+    "database": "a18",
+    "login": "anna@acme.example",
+    "time": "2026-12-26 20:33:24,446"
+   },
+   {
+    "address": null,
+    "database": "a18",
+    "login": "admin",
+    "time": "2026-12-26 20:33:25,314"
+   },
+   {
+    "address": "127.0.0.1",
+    "database": "a18",
+    "login": "anna@acme.example",
+    "time": "2026-12-26 20:33:32,180"
+   },
+   {
+    "address": "127.0.0.1",
+    "database": "a18",
+    "login": "anna@acme.example",
+    "time": "2026-12-26 20:33:32,979"
+   },
+   {
+    "address": "127.0.0.1",
+    "database": "a18",
+    "login": "anna@acme.example",
+    "time": "2026-12-26 20:33:33,938"
+   },
+   {
+    "address": "127.0.0.1",
+    "database": "a18",
+    "login": "anna@acme.example",
+    "time": "2026-12-26 20:33:40,772"
+   },
+   {
+    "address": "127.0.0.1",
+    "database": "a18",
+    "login": "kate o'neil",
+    "time": "2026-12-26 20:33:42,245"
+   }
+  ],
+  "list": [
+   {
+    "addresses": 1,
+    "by_api": 1,
+    "database": "a18",
+    "failed": 2,
+    "first": "2026-12-26 20:33:19,127",
+    "last": "2026-12-26 20:33:40,772",
+    "login": "anna@acme.example",
+    "successful": 6,
+    "wrong_code": 1
+   },
+   {
+    "addresses": 1,
+    "by_api": 1,
+    "database": "a18",
+    "failed": 0,
+    "first": "2026-12-26 20:33:22,190",
+    "last": "2026-12-26 20:33:25,314",
+    "login": "admin",
+    "successful": 2,
+    "wrong_code": 0
+   },
+   {
+    "addresses": 1,
+    "by_api": 0,
+    "database": "a18",
+    "failed": 0,
+    "first": "2026-12-26 20:33:20,793",
+    "last": "2026-12-26 20:33:42,245",
+    "login": "kate o'neil",
+    "successful": 2,
+    "wrong_code": 1
+   },
+   {
+    "addresses": 1,
+    "by_api": 0,
+    "database": "a18",
+    "failed": 2,
+    "first": "2026-12-26 20:33:23,759",
+    "last": "2026-12-26 20:33:23,759",
+    "login": "bob@acme.example",
+    "successful": 1,
+    "wrong_code": 0
+   }
+  ],
+  "other_failed": 1,
+  "passwords": [
+   {
+    "author": "anna@acme.example",
+    "database": "a18",
+    "event": "change",
+    "login": "anna@acme.example",
+    "time": "2026-12-26 20:33:21,267"
+   },
+   {
+    "author": "admin",
+    "database": "a18",
+    "event": "change",
+    "login": "bob@acme.example",
+    "time": "2026-12-26 20:33:22,363"
+   },
+   {
+    "author": null,
+    "database": "a18",
+    "event": "reset_email",
+    "login": "anna@acme.example",
+    "time": "2026-12-26 20:33:23,959"
+   }
+  ],
+  "passwords_changed": 2,
+  "reset_emails": 1
+ },
+ "by_database": [
+  {
+   "database": "e18",
+   "errors": 10,
+   "max_seconds": 0.24,
+   "p95_seconds": null,
+   "python_seconds": 0.722,
+   "records": 75,
+   "requests": 4,
+   "sql_seconds": 0.127,
+   "total_seconds": 0.849,
+   "warnings": 1
+  },
+  {
+   "database": "a18",
+   "errors": 0,
+   "max_seconds": null,
+   "p95_seconds": null,
+   "python_seconds": null,
+   "records": 21,
+   "requests": 0,
+   "sql_seconds": null,
+   "total_seconds": null,
+   "warnings": 3
+  },
+  {
+   "database": null,
+   "errors": 0,
+   "max_seconds": null,
+   "p95_seconds": null,
+   "python_seconds": null,
+   "records": 19,
+   "requests": 0,
+   "sql_seconds": null,
+   "total_seconds": null,
+   "warnings": 0
+  }
+ ],
+ "bytes": 12941,
+ "databases": {
+  "a18": 21,
+  "e18": 75
+ },
+ "error_types": 3,
+ "errors": {
+  "Worker (N) Exception occurred, exiting...": 1,
+  "WorkerCron (N) timeout after Ns": 7,
+  "WorkerHTTP (N) timeout after Ns": 2
+ },
+ "events": [
+  {
+   "count": 5,
+   "event": "server_start",
+   "first": "2026-12-26 19:20:44,426",
+   "last": "2026-12-26 19:37:20,289",
+   "seconds": 766.731
+  },
+  {
+   "count": 1,
+   "event": "server_stop",
+   "first": "2026-12-26 19:37:30,041",
+   "last": "2026-12-26 19:37:30,041",
+   "seconds": null
+  },
+  {
+   "count": 1,
+   "event": "server_time_limit",
+   "first": "2026-12-26 19:36:58,214",
+   "last": "2026-12-26 19:36:58,214",
+   "seconds": null
+  },
+  {
+   "count": 1,
+   "event": "worker_time_limit",
+   "first": "2026-12-26 19:21:08,880",
+   "last": "2026-12-26 19:21:08,880",
+   "seconds": null
+  },
+  {
+   "count": 6,
+   "event": "cron_worker_time_limit",
+   "first": "2026-12-26 19:21:08,880",
+   "last": "2026-12-26 19:22:52,861",
+   "seconds": null
+  },
+  {
+   "count": 1,
+   "event": "worker_cpu_limit",
+   "first": "2026-12-26 19:20:56,504",
+   "last": "2026-12-26 19:20:56,504",
+   "seconds": null
+  },
+  {
+   "count": 1,
+   "event": "worker_memory_limit",
+   "first": "2026-12-26 19:20:51,637",
+   "last": "2026-12-26 19:20:51,637",
+   "seconds": null
+  },
+  {
+   "count": 1,
+   "event": "worker_lost",
+   "first": "2026-12-26 19:22:56,196",
+   "last": "2026-12-26 19:22:56,196",
+   "seconds": null
+  },
+  {
+   "count": 10,
+   "event": "registry_load",
+   "first": "2026-12-26 19:20:44,843",
+   "last": "2026-12-26 19:37:22,032",
+   "seconds": 9.187
+  },
+  {
+   "count": 2,
+   "event": "transaction_retry",
+   "first": "2026-12-26 19:21:10,244",
+   "last": "2026-12-26 19:21:12,942",
+   "seconds": 3.389
+  }
+ ],
+ "file": "events18.log",
+ "first": "2026-12-26 19:20:43,971",
+ "format": "text log of Odoo 17–19",
+ "job_names": 0,
+ "jobs": [],
+ "last": "2026-12-26 20:33:48,412",
+ "levels": {
+  "ERROR": 10,
+  "INFO": 101,
+  "WARNING": 4
+ },
+ "loggers": {
+  "odoo": 10,
+  "odoo.addons.auth_signup.models.res_users": 1,
+  "odoo.addons.auth_totp.models.res_users": 1,
+  "odoo.addons.auth_totp_mail_enforce.models.res_users": 1,
+  "odoo.addons.base.models.res_users": 21,
+  "odoo.modules.registry": 10,
+  "odoo.service.model": 2,
+  "odoo.service.server": 64,
+  "odoo.tools.misc": 1,
+  "werkzeug": 4
+ },
+ "logins": {
+  "failed": 5,
+  "successful": 11
+ },
+ "over_time_limit": [
+  {
+   "count": 1,
+   "first": "2026-12-26 19:36:58,219",
+   "last": "2026-12-26 19:36:58,219",
+   "max_seconds": 59.734,
+   "route": "/slow/sleep"
+  }
+ ],
+ "over_time_limit_routes": 1,
+ "periods": null,
+ "problems": [
+  {
+   "count": 7,
+   "first": "2026-12-26 19:21:08,880",
+   "last": "2026-12-26 19:22:52,861",
+   "level": "ERROR",
+   "logger": "odoo.service.server",
+   "text": "WorkerCron (N) timeout after Ns"
+  },
+  {
+   "count": 2,
+   "first": "2026-12-26 19:21:08,880",
+   "last": "2026-12-26 19:21:08,881",
+   "level": "ERROR",
+   "logger": "odoo.service.server",
+   "text": "WorkerHTTP (N) timeout after Ns"
+  },
+  {
+   "count": 1,
+   "first": "2026-12-26 19:20:56,514",
+   "last": "2026-12-26 19:20:56,514",
+   "level": "ERROR",
+   "logger": "odoo.service.server",
+   "text": "Worker (N) Exception occurred, exiting..."
+  },
+  {
+   "count": 3,
+   "first": "2026-12-26 20:33:48,248",
+   "last": "2026-12-26 20:33:48,412",
+   "level": "WARNING",
+   "logger": "odoo.addons.base.models.res_users",
+   "text": "Login attempt ignored for N.N.N.N (user '[EMAIL]') on a18: N failures since last success, last failure at N-N-N "
+  },
+  {
+   "count": 1,
+   "first": "2026-12-26 19:36:58,214",
+   "last": "2026-12-26 19:36:58,214",
+   "level": "WARNING",
+   "logger": "odoo.service.server",
+   "text": "Thread <Thread(odoo.service.http.request.N, started N)> virtual real time limit (N/Ns) rea"
+  }
+ ],
+ "processes": 27,
+ "records": 115,
+ "requests": {
+  "all": {
+   "max_seconds": 0.24,
+   "mean_seconds": 0.212,
+   "p50_seconds": 0.2,
+   "p95_seconds": null,
+   "p99_seconds": null,
+   "total_seconds": 0.849
+  },
+  "connections": 0,
+  "count": 4,
+  "endpoints": 1,
+  "mean_queries": 62,
+  "python": {
+   "max_seconds": 0.214,
+   "mean_seconds": 0.181,
+   "p50_seconds": 0.168,
+   "p95_seconds": null,
+   "p99_seconds": null,
+   "total_seconds": 0.722
+  },
+  "sql": {
+   "max_seconds": 0.043,
+   "mean_seconds": 0.032,
+   "p50_seconds": 0.026,
+   "p95_seconds": null,
+   "p99_seconds": null,
+   "total_seconds": 0.127
+  },
+  "timed": 4
+ },
+ "routes": [
+  {
+   "count": 4,
+   "max_seconds": 0.24,
+   "mean_queries": 62,
+   "mean_seconds": 0.212,
+   "p50_seconds": 0.2,
+   "p95_seconds": null,
+   "p99_seconds": null,
+   "python_seconds": 0.722,
+   "route": "GET /web/login",
+   "sql_seconds": 0.127,
+   "timed": 4,
+   "total_seconds": 0.849
+  }
+ ],
+ "slowest": [
+  {
+   "python_seconds": 0.214,
+   "queries": 62,
+   "route": "GET /web/login",
+   "seconds": 0.24,
+   "sql_seconds": 0.026,
+   "time": "2026-12-26 19:20:45,120"
+  },
+  {
+   "python_seconds": 0.185,
+   "queries": 62,
+   "route": "GET /web/login",
+   "seconds": 0.228,
+   "sql_seconds": 0.043,
+   "time": "2026-12-26 19:35:58,412"
+  },
+  {
+   "python_seconds": 0.168,
+   "queries": 62,
+   "route": "GET /web/login",
+   "seconds": 0.2,
+   "sql_seconds": 0.032,
+   "time": "2026-12-26 19:37:03,869"
+  },
+  {
+   "python_seconds": 0.155,
+   "queries": 62,
+   "route": "GET /web/login",
+   "seconds": 0.181,
+   "sql_seconds": 0.026,
+   "time": "2026-12-26 19:20:45,387"
+  }
+ ],
+ "starts": [
+  {
+   "reason": "first",
+   "seconds_without_server": null,
+   "time": "2026-12-26 19:20:44,426"
+  },
+  {
+   "reason": "command",
+   "seconds_without_server": 1.445,
+   "time": "2026-12-26 19:23:03,663"
+  },
+  {
+   "reason": "command",
+   "seconds_without_server": 763.373,
+   "time": "2026-12-26 19:35:57,832"
+  },
+  {
+   "reason": "limit_time_real",
+   "seconds_without_server": 1.913,
+   "time": "2026-12-26 19:37:00,132"
+  },
+  {
+   "reason": "no_record",
+   "seconds_without_server": null,
+   "time": "2026-12-26 19:37:20,289"
+  }
+ ],
+ "statuses": {
+  "200": 4
+ },
+ "stops": [
+  {
+   "reason": "command",
+   "time": "2026-12-26 19:37:30,041"
+  }
+ ],
+ "topics": {
+  "HTTP": 4,
+  "RPC": 2,
+  "logins": 19,
+  "mail": 1
+ },
+ "warning_types": 2
+}

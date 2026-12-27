@@ -599,8 +599,8 @@ msgstr "Щоб передати лог іншим, беріть clean. Щоб д
 msgid "More about a command: olc clean --help"
 msgstr "Докладніше про команду: olc clean --help"
 
-msgid "The secrets in the report are masked. The original does not change."
-msgstr "Секрети у звіті замасковано. Оригінал не змінюється."
+msgid "The secrets in the report are masked, except the logins and addresses of --accounts. The original does not change."
+msgstr "Секрети у звіті замасковано, крім логінів і адрес з --accounts. Оригінал не змінюється."
 
 msgid "The secrets themselves are not shown. The original does not change."
 msgstr "Самі секрети не показуються. Оригінал не змінюється."
@@ -883,8 +883,8 @@ msgstr "Порядок ендпоінтів: кількість запитів, 
 msgid "Only the requests of this endpoint; the name is as in the table: \"GET /shop\""
 msgstr "Лише запити цього ендпоінта; назва – як у таблиці: \"GET /shop\""
 
-msgid "Also show P50, P99, SQL, the slowest requests and the loggers"
-msgstr "Показати також P50, P99, SQL, найповільніші запити й логери"
+msgid "Also show P50, P99, SQL, the slowest requests, server starts, scheduled jobs and the loggers"
+msgstr "Показати також P50, P99, SQL, найповільніші запити, запуски сервера, завдання cron і логери"
 
 msgid "Make one report of all the logs"
 msgstr "Зробити один звіт з усіх логів"
@@ -892,8 +892,8 @@ msgstr "Зробити один звіт з усіх логів"
 msgid "Time zone for --since, --until and the report of inspect, such as Europe/Kyiv; by default UTC or tz from olc.toml"
 msgstr "Зона для --since, --until і звіту inspect, наприклад Europe/Kyiv; типово UTC або tz з olc.toml"
 
-msgid "How many lines to show in every table, except the periods"
-msgstr "Скільки рядків показувати в кожній таблиці, крім періодів"
+msgid "How many lines to show in every table, except the periods and the server events"
+msgstr "Скільки рядків показувати в кожній таблиці, крім періодів і подій сервера"
 
 msgid "Print the result as JSON in English, one object per file, or one for all with --merge"
 msgstr "Вивести результат у JSON англійською, по об'єкту на файл або один на всі з --merge"
@@ -1077,6 +1077,168 @@ msgstr "завершено"
 
 msgid "other loggers: {count}"
 msgstr "інших логерів: {count}"
+
+msgid "error"
+msgstr "помилка"
+
+msgid "Server events"
+msgstr "Події сервера"
+
+msgid "server starts; time without the server"
+msgstr "запуски сервера; час без сервера"
+
+msgid "the server stopped with no later start"
+msgstr "зупинка сервера без пізнішого запуску"
+
+msgid "the server restarted because of {limit}"
+msgstr "сервер перезапустився через {limit}"
+
+msgid "a worker was killed with its request because of {limit}"
+msgstr "процес убито разом із запитом через {limit}"
+
+msgid "a cron worker was killed because of {limit}"
+msgstr "процес cron убито через {limit}"
+
+msgid "a worker was stopped because of {limit}"
+msgstr "процес зупинено через {limit}"
+
+msgid "a worker was replaced because of {limit}"
+msgstr "процес замінено через {limit}"
+
+msgid "a worker disappeared without a record: probably out of memory"
+msgstr "процес зник без запису: імовірно, бракувало пам'яті"
+
+msgid "a worker stopped because of an error"
+msgstr "процес зупинився через помилку"
+
+msgid "loading of the model registry"
+msgstr "завантаження реєстру моделей"
+
+msgid "installed or updated modules"
+msgstr "встановлені чи оновлені модулі"
+
+msgid "transactions retried after a conflict; waiting time"
+msgstr "повтори транзакцій після конфлікту; час чекання"
+
+msgid "requests that failed after all retries"
+msgstr "запити, не виконані після всіх повторів"
+
+msgid "Server starts"
+msgstr "Запуски сервера"
+
+msgid "started"
+msgstr "запущено"
+
+msgid "without server, s"
+msgstr "без сервера, с"
+
+msgid "reason of the previous stop"
+msgstr "причина попередньої зупинки"
+
+msgid "the first start in these records"
+msgstr "перший запуск у цих записах"
+
+msgid "command"
+msgstr "команда"
+
+msgid "reload by a command"
+msgstr "перезавантаження командою"
+
+msgid "no record: killed, crashed or switched off"
+msgstr "без запису: убито, збій або вимкнення"
+
+msgid "Stop with no later start: {time}, {reason}"
+msgstr "Зупинка без пізнішого запуску: {time}, {reason}"
+
+msgid "earlier: {count}"
+msgstr "раніших: {count}"
+
+msgid "Requests over {limit}, time in seconds"
+msgstr "Запити, які перевищили {limit}, час у секундах"
+
+msgid "other addresses: {count}"
+msgstr "інших адрес: {count}"
+
+msgid "Scheduled jobs, time in seconds"
+msgstr "Завдання cron, час у секундах"
+
+msgid "runs"
+msgstr "запусків"
+
+msgid "failures"
+msgstr "збоїв"
+
+msgid "unfinished"
+msgstr "не закінчено"
+
+msgid "other jobs: {count}"
+msgstr "інших завдань: {count}"
+
+msgid "Accounts: {count}. Logins and addresses are not hidden"
+msgstr "Облікові записи: {count}. Логіни й адреси не приховано"
+
+msgid "Accounts: no logins in these records"
+msgstr "Облікові записи: у цих записах входів немає"
+
+msgid "successful"
+msgstr "входів"
+
+msgid "by API"
+msgstr "через API"
+
+msgid "failed"
+msgstr "невдалих"
+
+msgid "wrong code"
+msgstr "хибний код"
+
+msgid "addresses"
+msgstr "адрес"
+
+msgid "first login"
+msgstr "перший вхід"
+
+msgid "last login"
+msgstr "останній вхід"
+
+msgid "other accounts: {count}"
+msgstr "інших облікових записів: {count}"
+
+msgid "Failed logins with other names: {count}. They are not shown: a password may stand there instead of a login"
+msgstr "Невдалі входи з іншими логінами: {count}. Їх не показано: замість логіна там може бути пароль"
+
+msgid "Attempts blocked after many failures: {count}"
+msgstr "Заблоковані спроби після багатьох невдалих: {count}"
+
+msgid "Last logins"
+msgstr "Останні входи"
+
+msgid "when"
+msgstr "коли"
+
+msgid "from"
+msgstr "звідки"
+
+msgid "event"
+msgstr "подія"
+
+msgid "Passwords: changed {changed}, reset emails sent {sent}"
+msgstr "Паролі: змінено {changed}, надіслано листів для скидання {sent}"
+
+msgid "changed"
+msgstr "змінено"
+
+msgid "reset email"
+msgstr "лист для скидання"
+
+msgid "{login}, changed by: {author}"
+msgstr "{login}, хто змінив: {author}"
+
+msgid "Also show who logged in and whose password was changed; logins and addresses are not hidden"
+msgstr "Показати також, хто входив і кому змінили пароль; логіни й адреси не приховуються"
+
+msgid "who logged in, when and from where, and whose password was changed"
+msgstr "хто входив, коли й звідки і кому змінили пароль"
 
 msgid "More: --details."
 msgstr "Докладніше: --details."

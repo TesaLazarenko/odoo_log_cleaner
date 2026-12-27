@@ -1,0 +1,112 @@
+events19.log
+  Format:    text log of Odoo 17–19
+  Size:      1 MiB, records: 110
+  Period:    2026-12-26 19:20:43 – 2026-12-26 20:33:41, UTC
+  Databases: e19, a19
+  Processes: 27
+  Logins:    successful 9, failed 5
+  Levels:    INFO 98, ERROR 8, WARNING 4
+  Content:   logins 17, HTTP 4, RPC 2, mail 1
+
+Requests: 4
+  Response codes: 200 – 4
+  time, s               total   share    mean     P50     P95     P99  longest
+  SQL                   0.097     10%   0.024   0.026       –       –    0.035
+  Python and other      0.853     90%   0.213   0.196       –       –    0.429
+  together              0.950    100%   0.238   0.231       –       –    0.460
+
+Endpoints by the number of requests, time in seconds
+    #  requests  % time % SQL  queries    mean     P50     P95     P99  longest
+    1         4    100%   10%       42   0.238   0.231       –       –    0.460  GET /web/login
+
+Databases, time in seconds
+   records  requests   together  % SQL     P95  longest  warnings  errors
+        72         4      0.950    10%       –    0.460         1       8  e19
+        19         0          –      –       –        –         3       0  a19
+        19         0          –      –       –        –         0       0  (no database)
+
+Server events
+     number  first        last           time, s
+          5  12-26 19:20  12-26 19:37    765.437  server starts; time without the server
+          1  12-26 19:37  12-26 19:37          –  the server stopped with no later start
+          1  12-26 19:36  12-26 19:36          –  the server restarted because of limit_time_real
+          1  12-26 19:21  12-26 19:21          –  a worker was killed with its request because of limit_time_real
+          6  12-26 19:21  12-26 19:22          –  a cron worker was killed because of limit_time_real_cron
+          1  12-26 19:20  12-26 19:20          –  a worker was stopped because of limit_time_cpu
+          1  12-26 19:22  12-26 19:22          –  a worker disappeared without a record: probably out of memory
+         10  12-26 19:20  12-26 19:37      9.822  loading of the model registry
+          2  12-26 19:21  12-26 19:21      3.136  transactions retried after a conflict; waiting time
+
+Errors: 8, types: 3
+     number  first        last
+          6  12-26 19:21  12-26 19:22  odoo.service.server: WorkerCron (N) timeout after Ns
+          1  12-26 19:20  12-26 19:20  odoo.service.server: Worker (N) Exception occurred, exiting...
+          1  12-26 19:21  12-26 19:21  odoo.service.server: WorkerHTTP (N) timeout after Ns
+
+Warnings: 4, types: 2
+     number  first        last
+          3  12-26 20:33  12-26 20:33  base.models.res_users: Login attempt ignored for N.N.N.N (user '[EMAIL]') on a19: N failures since last success, last failure at N-N-N
+          1  12-26 19:36  12-26 19:36  odoo.service.server: Thread <Thread(odoo.service.http.request.N, started N)> virtual real time limit (N/Ns) rea
+
+Slowest requests, time in seconds
+  together     SQL  Python  queries  finished
+     0.460   0.031   0.429       54  2026-12-26 19:35:58  GET /web/login
+     0.231   0.026   0.205       54  2026-12-26 19:20:44  GET /web/login
+     0.231   0.035   0.196       54  2026-12-26 19:37:03  GET /web/login
+     0.028   0.005   0.023        5  2026-12-26 19:20:44  GET /web/login
+
+Server starts
+  started              without server, s  reason of the previous stop
+  2026-12-26 19:20:43                  –  the first start in these records
+  2026-12-26 19:23:02                  –  reload by a command
+  2026-12-26 19:35:57            764.008  command
+  2026-12-26 19:36:59              1.429  limit_time_real
+  2026-12-26 19:37:19                  –  no record: killed, crashed or switched off
+  Stop with no later start: 2026-12-26 19:37:29, command
+
+Requests over limit_time_real, time in seconds
+     number  first        last         longest
+          1  12-26 19:36  12-26 19:36   59.749  /slow/sleep
+
+Loggers
+         61  odoo.service.server
+         19  odoo.addons.base.models.res_users
+         10  odoo
+         10  odoo.registry
+          4  werkzeug
+          2  odoo.service.model
+          1  odoo.addons.auth_signup.models.res_users
+          1  odoo.addons.auth_totp.models.res_users
+          1  odoo.addons.auth_totp_mail.models.res_users
+          1  odoo.tools.misc
+
+Accounts: 6. Logins and addresses are not hidden
+  successful  by API  failed  wrong code  addresses  first login  last login
+           3       0       1           1          1  12-26 20:33  12-26 20:33  a19: anna@acme.example
+           2       0       0           1          1  12-26 20:33  12-26 20:33  a19: kate o'neil
+           1       1       0           0          0  12-26 20:33  12-26 20:33  admin
+           1       1       1           0          0  12-26 20:33  12-26 20:33  anna@acme.example
+           1       0       0           0          1  12-26 20:33  12-26 20:33  a19: admin
+           1       0       2           0          1  12-26 20:33  12-26 20:33  a19: bob@acme.example
+  Failed logins with other names: 1. They are not shown: a password may stand there instead of a login
+  Attempts blocked after many failures: 3
+
+Last logins
+  when                 from
+  2026-12-26 20:33:16  127.0.0.1  a19: anna@acme.example
+  2026-12-26 20:33:17  127.0.0.1  a19: kate o'neil
+  2026-12-26 20:33:18  127.0.0.1  a19: admin
+  2026-12-26 20:33:20  127.0.0.1  a19: bob@acme.example
+  2026-12-26 20:33:21  API        anna@acme.example
+  2026-12-26 20:33:21  API        admin
+  2026-12-26 20:33:25  127.0.0.1  a19: anna@acme.example
+  2026-12-26 20:33:30  127.0.0.1  a19: anna@acme.example
+  2026-12-26 20:33:32  127.0.0.1  a19: kate o'neil
+
+Passwords: changed 2, reset emails sent 1
+  when                 event
+  2026-12-26 20:33:18  changed      a19: anna@acme.example
+  2026-12-26 20:33:19  changed      a19: bob@acme.example, changed by: admin
+  2026-12-26 20:33:20  reset email  a19: anna@acme.example
+
+By periods: --per hour, day, week or month

@@ -40,9 +40,10 @@ cargo install --path .
 ## Використання
 
 ```bash
-olc inspect odoo.log                           # помилки, ендпоінти, час запитів і SQL
-olc inspect odoo.log --details --per day       # докладніше, ще й за днями
+olc inspect odoo.log                           # помилки, ендпоінти, час запитів, перезапуски
+olc inspect odoo.log --details --per day       # докладніше, із завданнями cron і за днями
 olc inspect odoo.log.1 odoo.log --merge        # один звіт із кількох логів
+olc inspect odoo.log --accounts                # хто входив і кому змінили пароль, без маскування логінів
 olc scan odoo.log                              # які секрети є і де, без самих значень
 olc clean odoo.log -o clean.log                # створити замаскований файл
 olc check clean.log                            # перевірити його перед передачею

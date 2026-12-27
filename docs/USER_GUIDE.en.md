@@ -115,12 +115,14 @@ The original does not change unless you add `--in-place`.
 | Find out which label stands for a value | `olc label email --key-file key` |
 | Try the rules on an example | `olc rules test` |
 
-`inspect` and `scan` change nothing and do not show the secrets themselves.
+`inspect` and `scan` change nothing and do not show the secrets themselves. Logins and addresses are shown only
+by `inspect --accounts`.
 
 ## See the statistics
 
 `olc inspect` shows what the log is, which warnings and errors it has and what loads the server. The log
-does not change, and the secrets in the report are masked.
+does not change, and the secrets in the report are masked. The tables of `--accounts` are the exception: they
+show logins and addresses.
 
 ```bash
 olc inspect odoo.log                                  # a short report
@@ -129,6 +131,7 @@ olc inspect odoo.log --sort total                     # what takes the most time
 olc inspect odoo.log --per day --tz Europe/Kyiv       # requests by day
 olc inspect odoo.log.1 odoo.log --merge --per month   # months from several files
 olc inspect odoo.log --level warning --top 50         # only warnings and errors
+olc inspect odoo.log --accounts                       # who logged in and whose password was changed
 ```
 
 A part of the report:
@@ -171,9 +174,10 @@ Warnings: 90, types: 20
 | `--per` | adds tables of requests by periods: `hour`, `day`, `week`, `month` |
 | `--sort` | the order of endpoints: `count` is their number (default), `total` is the whole time, `p95`, `max` is the longest request |
 | `--endpoint` | only the requests of one endpoint; take the name from the table: `'GET /my/orders/{id}'` |
-| `--details` | also P50, P99, SQL, the slowest requests and the loggers |
+| `--details` | also P50, P99, SQL, the slowest requests, server starts, scheduled jobs and the loggers |
+| `--accounts` | also the [accounts](#who-logged-in): logins and changes of passwords; logins and addresses are not hidden. Does not go with `--endpoint` |
 | `--merge` | one report of all the given files; their order does not matter |
-| `--top` | how many lines to show in every table, except the periods; 10 by default |
+| `--top` | how many lines to show in every table, except the periods and the server events; 10 by default |
 | `--tz` | the zone of the whole report; UTC by default |
 
 - The [filters](#select-the-records-you-need) work here too: all numbers are only about the selected records.
@@ -183,11 +187,127 @@ Warnings: 90, types: 20
 - With `--log-level=warn` and higher Odoo does not write the lines of requests, so they have no statistics.
 
 **What a log cannot tell:** how long a request waited for a free process, how much time nginx and the
-network to the user took, how long a request ran that Odoo stopped by `limit_time_real`, which SQL query is
-slow without `debug_sql`, and which user made the request.
+network to the user took, which SQL query is slow without `debug_sql`, and which user made the request.
+A request that Odoo stopped by `limit_time_real` has no line of its own. Its address and time are known only
+sometimes, see [below](#server-events).
 
 **Before you share the report,** look through it. If your own module puts a name or a short password into the
 path of an address, the program may not recognise it.
+
+### Server events
+
+If the log has starts and stops of the server, limits, killed processes or retried transactions, the report has this
+table:
+
+```text
+Server events
+     number  first        last           time, s
+          5  12-26 19:20  12-26 19:37    766.731  server starts; time without the server
+          1  12-26 19:37  12-26 19:37          –  the server stopped with no later start
+          1  12-26 19:36  12-26 19:36          –  the server restarted because of limit_time_real
+          1  12-26 19:21  12-26 19:21          –  a worker was killed with its request because of limit_time_real
+          6  12-26 19:21  12-26 19:22          –  a cron worker was killed because of limit_time_real_cron
+          1  12-26 19:20  12-26 19:20          –  a worker was stopped because of limit_time_cpu
+          1  12-26 19:20  12-26 19:20          –  a worker was replaced because of limit_memory_soft
+          1  12-26 19:22  12-26 19:22          –  a worker disappeared without a record: probably out of memory
+         10  12-26 19:20  12-26 19:37      9.187  loading of the model registry
+          2  12-26 19:37  12-26 19:37      0.290  installed or updated modules
+          2  12-26 19:21  12-26 19:21      3.389  transactions retried after a conflict; waiting time
+```
+
+| Event | What happened and what to do |
+|---|---|
+| `server starts` | how many times the server began to accept requests. The time is the sum of the breaks known from the log |
+| `the server stopped with no later start` | the log ends with a stop: the server is off or writes to another file now |
+| `the server restarted because of …` | a server without `workers` went over a limit. For `limit_memory_soft` look for what takes the memory, for `limit_time_real` for a long request, for `limit_time_real_cron` for a long job. If `limit_time_real_cron` is not set, `limit_time_real` applies to jobs, but the name in the line is the same |
+| `a worker was killed with its request …` | a request ran longer than `limit_time_real`, and the user got an error |
+| `a cron worker was killed …` | a process of scheduled jobs went over `limit_time_real_cron` or, if it is not set, `limit_time_real` |
+| `a worker was stopped because of limit_time_cpu` | a request or a scheduled job took too much processor time: this is usually heavy Python code |
+| `a worker was replaced because of limit_memory_soft` | the process finished its request and gave way to a new one. A few cases are normal, many mean that the limit is too low or the code takes a lot of memory |
+| `a worker disappeared without a record` | the system killed the process, most likely for lack of memory. Check it with `dmesg` or `journalctl -k`; use fewer `workers` or add memory |
+| `a worker stopped because of an error` | the process itself failed, for example it lost the connection to the database. See the table of errors |
+| `loading of the model registry` | how many times and how long Odoo prepared the database for work. Not only starts do it: also the WebSocket process, the commands `odoo -u` and, without `db_name`, every process |
+| `installed or updated modules` | the modules and the whole time of loading them |
+| `transactions retried after a conflict` | two requests changed the same records, and one waited to try again. The time is how long they waited in total |
+| `requests that failed after all retries` | the conflict did not go away, and the user got an error |
+
+With `--details` there are three more tables:
+
+- **Server starts:** when, how long there was no server and why it had stopped before. "No record" means that the log
+  has no stop: the server was killed, crashed or the machine was switched off.
+- **Requests over limit_time_real:** the address and the time, if Odoo wrote them. With `workers` only Odoo 20
+  does it, without `workers` only Odoo 17–19.
+- **Scheduled jobs:** runs, failures, how many did not finish, the total and the longest time.
+
+Note:
+
+- **A killed cron worker does not mean that a job is long:** it could simply be waiting. If `limit_time_real_cron` is
+  less than 70 seconds, Odoo kills such processes too. In Odoo 20 they also leave a job in the column "unfinished".
+- **There may be fewer events than lines about them in the table of errors:** Odoo repeats the line about the same process.
+- **In Odoo 18 a "run" of a job is one pass.** One execution may have several of them in a row.
+- **With `--db`, `--pid`, `--level`, `--logger`, `--only` and `--grep`** there are no events of the server and its processes:
+  without the other lines they would be wrong. Selection by time (`--since`, `--until`) keeps them.
+- **One log is one server.** If several servers write to one file (for example, `docker compose logs` of several Odoo
+  services), the program takes them for one, and the reasons of starts are wrong. Save their logs separately.
+- **With `--log-level=warn`** only workers killed because of time or stopped by an error and failures of jobs are seen.
+  Starts, restarts, retries, `limit_time_cpu` and `limit_memory_soft` are not in the table.
+
+### Who logged in
+
+With `--accounts` the report says who logged in, when and from where, and whose password was changed:
+
+```bash
+olc inspect odoo.log --accounts --top 3
+```
+
+```text
+Accounts: 4. Logins and addresses are not hidden
+  successful  by API  failed  wrong code  addresses  first login  last login
+           6       1       2           1          1  12-26 20:33  12-26 20:33  anna@acme.example
+           2       1       0           0          1  12-26 20:33  12-26 20:33  admin
+           2       0       0           1          1  12-26 20:33  12-26 20:33  kate o'neil
+           1  … other accounts: 1
+  Failed logins with other names: 1. They are not shown: a password may stand there instead of a login
+  Attempts blocked after many failures: 3
+
+Last logins
+  when                 from
+  … earlier: 8
+  2026-12-26 20:33:33  127.0.0.1  anna@acme.example
+  2026-12-26 20:33:40  127.0.0.1  anna@acme.example
+  2026-12-26 20:33:42  127.0.0.1  kate o'neil
+
+Passwords: changed 2, reset emails sent 1
+  when                 event
+  2026-12-26 20:33:21  changed      anna@acme.example
+  2026-12-26 20:33:22  changed      bob@acme.example, changed by: admin
+  2026-12-26 20:33:23  reset email  anna@acme.example
+```
+
+- **Logins and addresses here are real.** To share the table, make it from a cleaned log:
+  `olc clean odoo.log -o clean.log` and then `olc inspect clean.log --accounts`. There will be labels instead
+  of logins and made-up addresses instead of the real ones.
+- **Failed logins with other names** are only counted. People sometimes type a password into the field of the login, so
+  these values are not shown. A person who only made mistakes in the selected time is here too.
+- **"By API"** are logins of programs through `authenticate`; they have no address. Calls that already give the ID of
+  the user (`uid`) leave no login line. A program that logs in through `/web/session/authenticate` looks like a person.
+- **A wrong code** means that the password was right and the second factor was not.
+
+What the log does not tell:
+
+- **Not every change of a password is written.** There is no line if the password was set by the link in an email or
+  written straight into the field of the user. The report does not count LDAP passwords either.
+- **A reset email** does not mean that the password was changed. In Odoo 17 an invitation of a new user writes the same line.
+- **Logging out and the time of work** have no lines. A person can work for days without a new login.
+- **A new password by the link in an email** writes two logins at once in Odoo 17–18 and none in Odoo 19–20, until the
+  person logs in.
+- **An address behind a proxy** is that of the proxy itself, unless `proxy_mode` is on in Odoo.
+- **A line about a login can be forged.** Odoo writes the typed login into a text log as it is, with line breaks, so
+  a visitor without an account can add a whole false line, for example about a login of `admin`. Compare a suspicious
+  login with the log of nginx or another proxy. The JSON log of Odoo 20 does not have this weakness.
+- **In a cleaned log** a failed login with a name that does not look like an email is among the "other names".
+- **With `--log-level=warn`** there are no logins, only blocked attempts.
+- **With `--db`** there are no logins by API of Odoo 17–19: the database field of their lines is empty (`None`).
 
 ## Clean a log to share it
 
@@ -515,7 +635,7 @@ olc clean odoo.log.1 -o clean.log --force &&
 `inspect`, `scan` and `check` with `--json` print the result for other programs. `scan --list` and
 `check --list` show every finding with its line, not only the summary.
 
-`inspect --json` is always whole and in English: an object for every file, or one for all with `--merge`. The
+`inspect --json` is always whole (accounts only with `--accounts`) and in English: an object for every file, or one for all with `--merge`. The
 times of requests are in seconds, and a missing value is `null`. Dates are in UTC; only the start of a period
 has the offset of the zone.
 
@@ -527,6 +647,14 @@ has the offset of the zone.
 | `problems` | the types of errors and of warnings, up to `--top` of each; `error_types` and `warning_types` tell how many there are |
 | `by_database` | the databases; `"database": null` stands for the records without one |
 | `periods` | the periods with `--per`, otherwise `null`; `is_complete` is `false` where the report has `~` |
+| `events` | the server events: the number, the first, the last, the time |
+| `starts`, `stops` | up to `--top` last starts with their reasons, and a stop with no later start |
+| `over_time_limit` | the requests over `limit_time_real`; `over_time_limit_routes` tells how many addresses there are |
+| `jobs` | the scheduled jobs, up to `--top`; `job_names` tells how many there are |
+| `accounts` | logins and passwords with `--accounts`, otherwise `null` |
+
+If the records are selected not only by time, `starts`, `stops` and `over_time_limit` are `null`; with `--endpoint` all
+the keys about events and jobs are.
 
 ## If something is wrong
 

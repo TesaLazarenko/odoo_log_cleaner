@@ -73,8 +73,14 @@ mkdir -p ~/.config/fish/completions &&
   olc completions fish > ~/.config/fish/completions/olc.fish
 ```
 
-`bash` needs the package `bash-completion`. For `zsh`, `~/.zshrc` must have the line
-`fpath=(~/.zfunc $fpath)` before `autoload -Uz compinit && compinit`. Repeat the command after an
+`bash` needs the package `bash-completion`.
+
+For `zsh`, add the line `fpath=(~/.zfunc $fpath)` to `~/.zshrc`. Its place matters:
+
+- with oh-my-zsh, before the line `source $ZSH/oh-my-zsh.sh`;
+- without it, before `autoload -Uz compinit && compinit`; if there is no such line, add it too.
+
+If `fpath` comes later, completion does not work and no error is shown. Repeat the command after an
 update of the program.
 
 ## Quick start

@@ -6,6 +6,7 @@ use clap::{Args, ValueEnum};
 use clap_complete::{Shell, generate};
 
 use crate::cli;
+use crate::config::Settings;
 use crate::error::Result;
 use crate::help;
 use crate::language::tr;
@@ -43,19 +44,27 @@ pub(crate) fn run(options: &Options, output: &mut dyn Write) -> Result<()> {
     let shell = Shell::from(options.shell);
     generate(shell, &mut cli::command(), "olc", &mut script);
     if matches!(options.shell, ShellName::Zsh) {
-        script = completed_after_files(&String::from_utf8_lossy(&script)).into_bytes();
+        script = improved_for_zsh(&String::from_utf8_lossy(&script)).into_bytes();
     }
     Ok(output.write_all(&script)?)
 }
 
-/// Lets zsh complete options after the names of files, and files in every place of `mount`.
-fn completed_after_files(script: &str) -> String {
+/// Lets zsh complete options after the names of files, files in every place of `mount`, and the
+/// kinds of values in `label` instead of files.
+fn improved_for_zsh(script: &str) -> String {
     const MANY_FILES: &str = "'*::files";
+    let names = Settings::default().names;
+    let kinds = names.labelled().collect::<Vec<_>>().join(" ");
     let mut lines = Vec::new();
     let mut is_after_files = false;
     for line in script.lines() {
         if !(is_after_files && line.starts_with("':folder")) {
-            lines.push(line.replace(MANY_FILES, "'*:files"));
+            let line = line.replace(MANY_FILES, "'*:files");
+            lines.push(if line.starts_with("':kind -- ") {
+                line.replace(":_default'", &format!(":({kinds})'"))
+            } else {
+                line
+            });
         }
         is_after_files = line.starts_with(MANY_FILES);
     }

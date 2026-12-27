@@ -578,8 +578,8 @@ msgstr "перевірити, що сховається і чому"
 msgid "turn on in bash (the folder must exist)"
 msgstr "увімкнути в bash (папка має існувати)"
 
-msgid "turn on in zsh if ~/.zfunc is in fpath"
-msgstr "увімкнути в zsh, якщо ~/.zfunc є у fpath"
+msgid "turn on in zsh (the folder must exist and be in fpath before compinit or oh-my-zsh)"
+msgstr "увімкнути в zsh (папка має існувати й бути у fpath перед compinit або oh-my-zsh)"
 
 msgid "turn on in fish"
 msgstr "увімкнути у fish"

@@ -361,6 +361,18 @@ fn completion_scripts_know_every_command() {
 }
 
 #[test]
+fn zsh_completes_kinds_of_values() {
+    let folder = TestFolder::new("completions-kinds");
+    let script = folder.expect(0, &["completions", "zsh"]);
+    let mut lines = script.lines();
+    let kind = lines.find(|line| line.starts_with("':kind -- ")).unwrap();
+    let offered = kind.rsplit_once(":(").unwrap().1;
+    for name in ["email", "phone", "login", "token", "ip"] {
+        assert!(offered.contains(name), "{name}: {kind}");
+    }
+}
+
+#[test]
 fn zsh_completes_options_after_the_files() {
     let folder = TestFolder::new("completions-zsh");
     let script = folder.expect(0, &["completions", "zsh"]);

@@ -272,7 +272,9 @@ const PAGES: &[Page] = &[
             ),
             example(
                 "olc completions zsh > ~/.zfunc/_olc",
-                mark!("turn on in zsh if ~/.zfunc is in fpath"),
+                mark!(
+                    "turn on in zsh (the folder must exist and be in fpath before compinit or oh-my-zsh)"
+                ),
             ),
             example(
                 "olc completions fish > ~/.config/fish/completions/olc.fish",
